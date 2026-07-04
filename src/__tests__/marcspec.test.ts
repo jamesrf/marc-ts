@@ -110,6 +110,19 @@ describe('MARCspec Querying', () => {
       });
     });
 
+    it('parses a digit subfield range', () => {
+      expect(parseMarcSpec('650$1-2')).toMatchObject({
+        tag: '650',
+        subfieldRange: { from: '1', to: '2' },
+      });
+    });
+
+    it('does not treat a mixed alpha/digit pair as a subfield range', () => {
+      // "-" only starts a range for alpha-alpha or digit-digit pairs; a mixed pair like
+      // "a-1" instead reads as the single code "a" followed by unconsumed "-1".
+      expect(() => parseMarcSpec('650$a-1')).toThrow(MarcSpecParseError);
+    });
+
     it('parses a field occurrence index', () => {
       expect(parseMarcSpec('300[1]')).toMatchObject({
         tag: '300',
@@ -171,6 +184,18 @@ describe('MARCspec Querying', () => {
 
     it('throws MarcSpecParseError for a dangling "$"', () => {
       expect(() => parseMarcSpec('245$')).toThrow(MarcSpecParseError);
+    });
+
+    it('throws MarcSpecParseError for a dangling "$" after a subfield code', () => {
+      expect(() => parseMarcSpec('245$a$')).toThrow(MarcSpecParseError);
+    });
+
+    it('throws MarcSpecParseError for a dangling "/" with no position', () => {
+      expect(() => parseMarcSpec('245/')).toThrow(MarcSpecParseError);
+    });
+
+    it('throws MarcSpecParseError for an unclosed field index', () => {
+      expect(() => parseMarcSpec('245[1')).toThrow(MarcSpecParseError);
     });
 
     it('throws MarcSpecParseError for an invalid indicator', () => {
@@ -311,6 +336,14 @@ describe('MARCspec Querying', () => {
       expect(getValuesBySpec(testRecord, '245$c/#')).toEqual(['.']);
     });
 
+    it('normalizes a reversed character range (end before start)', () => {
+      expect(getValuesBySpec(testRecord, '245$a/3-1')).toEqual(getValuesBySpec(testRecord, '245$a/1-3'));
+    });
+
+    it('resolves an indicator addressed on a control field to nothing', () => {
+      expect(getBySpec(testRecord, '001^1')).toEqual([]);
+    });
+
     it('resolves the first occurrence of a repeated field with [0]', () => {
       expect(getValuesBySpec(testRecord, '300[0]$a')).toEqual(['First occurrence']);
     });
@@ -324,6 +357,10 @@ describe('MARCspec Querying', () => {
         'First occurrence',
         'Second occurrence',
       ]);
+    });
+
+    it('normalizes a reversed field-occurrence range (end before start)', () => {
+      expect(getValuesBySpec(testRecord, '300[1-0]$a')).toEqual(getValuesBySpec(testRecord, '300[0-1]$a'));
     });
 
     it('resolves a specific occurrence of a repeated subfield', () => {
@@ -471,6 +508,37 @@ describe('MARCspec Querying', () => {
       // 245's indicator1 is '1', so this keeps the field; a non-matching value filters it out.
       expect(getValuesBySpec(testRecord, '245$a{^1=\\1}')).toEqual(['The Catcher in the Rye /']);
       expect(getValuesBySpec(testRecord, '245$a{^1=\\9}')).toEqual([]);
+    });
+
+    it('resolves a subspec whose nested subTerm references indicator2', () => {
+      // 245's indicator2 is '0'.
+      expect(getValuesBySpec(testRecord, '245$a{^2=\\0}')).toEqual(['The Catcher in the Rye /']);
+    });
+
+    it('treats an indicator/subfield subTerm referencing a control field as no values', () => {
+      // 001 is a control field: neither an indicator nor a subfield code can resolve on it.
+      expect(getBySpec(testRecord, '245$a{?001^1}')).toEqual([]);
+      expect(getBySpec(testRecord, '245$a{?001$a}')).toEqual([]);
+    });
+
+    it('treats a scalar (no subfield/indicator) subTerm referencing a data field as no values', () => {
+      // 245 is a data field with no subfields/indicator addressed -> no scalar value.
+      expect(getBySpec(testRecord, '001{?245}')).toEqual([]);
+    });
+
+    it('scopes an implicit same-tag subTerm to the enclosing occurrence for a wildcard tag', () => {
+      // Attached to 6.. (matches 650); the nested "6.." reference should be scoped to
+      // that same occurrence, not the whole record.
+      expect(getValuesBySpec(testRecord, '6..$a{?6..$x}')).toEqual(['Fiction']);
+    });
+
+    it('resolves a subTerm with its own explicit field-occurrence index', () => {
+      // The nested "020[0]$a" always resolves to occurrence 0's $a regardless of which
+      // 020 occurrence the subspec is attached to, so every $z-bearing occurrence passes.
+      expect(getValuesBySpec(testRecord, '020$z{?020[0]$a}')).toEqual([
+        '9780000000000',
+        '9780000000001',
+      ]);
     });
 
     it('returns an empty array when a subspec attached to LDR is false', () => {
