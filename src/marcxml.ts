@@ -111,6 +111,19 @@ function findTagEnd(xml: string, start: number): number {
 }
 
 /**
+ * Append text to the token stream, merging with a directly preceding text token.
+ * Text split by comments, PIs or CDATA sections belongs to one logical node.
+ */
+function pushText(tokens: Token[], text: string): void {
+  const last = tokens[tokens.length - 1];
+  if (last && last.type === 'text') {
+    last.text += text;
+  } else {
+    tokens.push({ type: 'text', text });
+  }
+}
+
+/**
  * Tokenise an XML string into a flat stream of open/close/text tokens.
  * Skips processing instructions, comments, and DOCTYPE declarations.
  * Handles CDATA sections as literal text.
@@ -124,15 +137,12 @@ function tokenise(xml: string, warnings?: MarcWarning[]): Token[] {
 
     // Text node before next tag
     if (ltPos === -1) {
-      const text = xml.slice(i).trim();
-      if (text) tokens.push({ type: 'text', text: unescapeXml(xml.slice(i)) });
+      if (i < xml.length) pushText(tokens, unescapeXml(xml.slice(i)));
       break;
     }
 
     if (ltPos > i) {
-      const raw = xml.slice(i, ltPos);
-      const text = raw.trim();
-      if (text) tokens.push({ type: 'text', text: unescapeXml(raw) });
+      pushText(tokens, unescapeXml(xml.slice(i, ltPos)));
     }
 
     // Handle special constructs before finding the regular tag end
@@ -155,7 +165,7 @@ function tokenise(xml: string, warnings?: MarcWarning[]): Token[] {
       } else {
         // CDATA content is literal — no entity unescaping
         const cdataText = xml.slice(ltPos + 9, cdataEnd);
-        if (cdataText) tokens.push({ type: 'text', text: cdataText });
+        if (cdataText) pushText(tokens, cdataText);
         i = cdataEnd + 3;
       }
       continue;
@@ -251,6 +261,17 @@ function parseRecordTokens(
       return { record: { leader, fields }, end: i + 1 };
     }
 
+    if (tok.type === 'self-close' && tok.name === 'leader') {
+      hasLeader = true;
+      emitWarning(
+        warnings,
+        createWarning('invalid_leader', 'Leader is 0 characters, expected 24'),
+        options
+      );
+      i++;
+      continue;
+    }
+
     if (tok.type === 'open' && tok.name === 'leader') {
       hasLeader = true;
       i++;
@@ -343,6 +364,19 @@ function parseRecordTokens(
         if (stok.type === 'close' && stok.name === 'datafield') {
           i++;
           break;
+        }
+        if (stok.type === 'self-close' && stok.name === 'subfield') {
+          const code = stok.attrs?.['code'];
+          if (code === undefined) {
+            emitWarning(
+              warnings,
+              createWarning('missing_element', 'subfield missing code attribute', undefined, tag),
+              options
+            );
+          }
+          subfields.push({ code: code ?? '', value: '' });
+          i++;
+          continue;
         }
         if (stok.type === 'open' && stok.name === 'subfield') {
           const code = stok.attrs?.['code'];

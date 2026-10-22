@@ -127,6 +127,41 @@ describe('parseMarcXml', () => {
     expect(parseMarcXml('<collection/>')).toHaveLength(0);
     expect(parseMarcXml('')).toHaveLength(0);
   });
+
+  it('ignores trailing non-tag text after the last element', () => {
+    const xml = '<record><leader>00000nam a2200000   4500</leader></record>trailing text';
+    const records = parseMarcXml(xml);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.leader).toBe('00000nam a2200000   4500');
+  });
+
+  it('ignores a stray top-level tag outside any record', () => {
+    const xml = '<foo/><record><leader>00000nam a2200000   4500</leader></record>';
+    const records = parseMarcXml(xml);
+    expect(records).toHaveLength(1);
+  });
+
+  it('ignores a stray unrecognized tag inside a record, outside any field', () => {
+    const xml =
+      '<record><leader>00000nam a2200000   4500</leader>' +
+      '<foo/><controlfield tag="001">x</controlfield></record>';
+    const records = parseMarcXml(xml);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.fields[0]).toMatchObject({ tag: '001', data: 'x' });
+  });
+
+  it('ignores a stray unrecognized tag inside a datafield', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <datafield tag="245" ind1="1" ind2="0">
+        <unknown/>
+        <subfield code="a">x</subfield>
+      </datafield>
+    </record>`;
+    const records = parseMarcXml(xml);
+    const df = records[0]!.fields[0]! as { subfields: { code: string; value: string }[] };
+    expect(df.subfields).toEqual([{ code: 'a', value: 'x' }]);
+  });
 });
 
 describe('serializeMarcXml', () => {
@@ -371,6 +406,112 @@ describe('tokeniser robustness', () => {
     expect((records[0]!.fields[0]! as { data: string }).data).toBe('after-comment');
   });
 
+  it('handles a self-closing controlfield element', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <controlfield tag="001"/>
+    </record>`;
+    const records = parseMarcXml(xml);
+    expect(records[0]!.fields[0]).toMatchObject({ tag: '001', data: '' });
+  });
+
+  it('handles a self-closing datafield element', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <datafield tag="650" ind1="1" ind2="0"/>
+    </record>`;
+    const records = parseMarcXml(xml);
+    expect(records[0]!.fields[0]).toMatchObject({
+      tag: '650',
+      indicator1: '1',
+      indicator2: '0',
+      subfields: [],
+    });
+  });
+
+  it('defaults indicators to a space on a self-closing datafield with no ind attrs', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <datafield tag="650"/>
+    </record>`;
+    const records = parseMarcXml(xml);
+    expect(records[0]!.fields[0]).toMatchObject({
+      tag: '650',
+      indicator1: ' ',
+      indicator2: ' ',
+      subfields: [],
+    });
+  });
+
+  it('does not crash on an unterminated CDATA section', () => {
+    const xml =
+      '<record><leader>00000nam a2200000   4500</leader>' +
+      '<controlfield tag="001"><![CDATA[unterminated</record>';
+    expect(() => parseMarcXml(xml)).not.toThrow();
+  });
+
+  it('concatenates text and CDATA within one subfield', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <datafield tag="245" ind1="1" ind2="0">
+        <subfield code="a">foo <![CDATA[<bar>]]> baz</subfield>
+      </datafield>
+    </record>`;
+    const df = parseMarcXml(xml)[0]!.fields[0]! as { subfields: { value: string }[] };
+    expect(df.subfields[0]!.value).toBe('foo <bar> baz');
+  });
+
+  it('joins text on either side of a comment inside a controlfield', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <controlfield tag="001">foo<!-- x -->bar</controlfield>
+    </record>`;
+    const records = parseMarcXml(xml);
+    expect((records[0]!.fields[0]! as { data: string }).data).toBe('foobar');
+  });
+
+  it('keeps whitespace-only subfield values', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <datafield tag="245" ind1="1" ind2="0">
+        <subfield code="a">   </subfield>
+      </datafield>
+    </record>`;
+    const df = parseMarcXml(xml)[0]!.fields[0]! as { subfields: { value: string }[] };
+    expect(df.subfields[0]!.value).toBe('   ');
+  });
+
+  it('handles self-closing subfield elements', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <datafield tag="245" ind1="1" ind2="0">
+        <subfield code="a"/>
+        <subfield code="b">x</subfield>
+      </datafield>
+    </record>`;
+    const df = parseMarcXml(xml)[0]!.fields[0]! as { subfields: unknown[] };
+    expect(df.subfields).toEqual([
+      { code: 'a', value: '' },
+      { code: 'b', value: 'x' },
+    ]);
+  });
+
+  it('round-trips whitespace-only subfield values', () => {
+    const rec = {
+      leader: '00000nam a2200000   4500',
+      fields: [
+        {
+          tag: '245',
+          indicator1: '1',
+          indicator2: '0',
+          subfields: [{ code: 'a', value: '  ' }],
+        },
+      ],
+    };
+    const out = parseMarcXml(serializeMarcXml([rec]));
+    expect(out[0]!.fields[0]).toMatchObject({ subfields: [{ code: 'a', value: '  ' }] });
+  });
+
   it('handles CDATA in controlfield data', () => {
     const xml = `<record>
       <leader>00000nam a2200000   4500</leader>
@@ -497,6 +638,26 @@ describe('parseMarcXmlWithWarnings', () => {
     expect(batch.results[0]!.warnings.some((w) => w.message.includes('datafield'))).toBe(true);
   });
 
+  it('warns on missing tag attribute in a self-closing controlfield', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <controlfield/>
+    </record>`;
+    const batch = parseMarcXmlWithWarnings(xml);
+    expect(batch.results[0]!.warnings.some((w) => w.message.includes('controlfield'))).toBe(true);
+    expect(batch.results[0]!.record!.fields[0]).toMatchObject({ tag: '', data: '' });
+  });
+
+  it('warns on missing tag attribute in a self-closing datafield', () => {
+    const xml = `<record>
+      <leader>00000nam a2200000   4500</leader>
+      <datafield ind1="1" ind2="0"/>
+    </record>`;
+    const batch = parseMarcXmlWithWarnings(xml);
+    expect(batch.results[0]!.warnings.some((w) => w.message.includes('datafield'))).toBe(true);
+    expect(batch.results[0]!.record!.fields[0]).toMatchObject({ tag: '', indicator1: '1' });
+  });
+
   it('warns on missing code attribute in subfield', () => {
     const xml = `<record>
       <leader>00000nam a2200000   4500</leader>
@@ -513,6 +674,23 @@ describe('parseMarcXmlWithWarnings', () => {
     const batch = parseMarcXmlWithWarnings(xml);
     const allWarnings = batch.results.flatMap((r) => r.warnings);
     expect(allWarnings.some((w) => w.type === 'malformed_xml')).toBe(true);
+  });
+
+  it('warns on unterminated CDATA section', () => {
+    const xml =
+      '<record><leader>00000nam a2200000   4500</leader>' +
+      '<controlfield tag="001"><![CDATA[unterminated</record>';
+    const batch = parseMarcXmlWithWarnings(xml);
+    const allWarnings = batch.results.flatMap((r) => r.warnings);
+    expect(allWarnings.some((w) => w.type === 'malformed_xml')).toBe(true);
+  });
+
+  it('warns on missing leader when a <record> never closes', () => {
+    const xml = '<record><controlfield tag="001">data</controlfield>';
+    const batch = parseMarcXmlWithWarnings(xml);
+    expect(batch.results).toHaveLength(1);
+    expect(batch.results[0]!.warnings.some((w) => w.type === 'missing_element')).toBe(true);
+    expect(batch.results[0]!.record!.fields[0]).toMatchObject({ tag: '001', data: 'data' });
   });
 
   it('warns on unclosed tag at EOF', () => {
