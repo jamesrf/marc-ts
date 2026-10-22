@@ -337,7 +337,9 @@ describe('MARCspec Querying', () => {
     });
 
     it('normalizes a reversed character range (end before start)', () => {
-      expect(getValuesBySpec(testRecord, '245$a/3-1')).toEqual(getValuesBySpec(testRecord, '245$a/1-3'));
+      expect(getValuesBySpec(testRecord, '245$a/3-1')).toEqual(
+        getValuesBySpec(testRecord, '245$a/1-3')
+      );
     });
 
     it('resolves an indicator addressed on a control field to nothing', () => {
@@ -360,7 +362,9 @@ describe('MARCspec Querying', () => {
     });
 
     it('normalizes a reversed field-occurrence range (end before start)', () => {
-      expect(getValuesBySpec(testRecord, '300[1-0]$a')).toEqual(getValuesBySpec(testRecord, '300[0-1]$a'));
+      expect(getValuesBySpec(testRecord, '300[1-0]$a')).toEqual(
+        getValuesBySpec(testRecord, '300[0-1]$a')
+      );
     });
 
     it('resolves a specific occurrence of a repeated subfield', () => {
