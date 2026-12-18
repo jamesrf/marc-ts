@@ -2,269 +2,56 @@
  * MARC-8 character encoding codec.
  *
  * MARC-8 is signaled by leader byte 9 == ' ' (space); UTF-8 uses 'a'.
- * Decoding tracks escape-designated G0/G1 sets and converts known MARC-8
- * character sets to Unicode. Encoding remains conservative: ASCII plus ANSEL
- * Latin/combining characters are supported, and unsupported characters become '?'.
+ * Decoding tracks escape-designated G0/G1 sets and converts every single-byte
+ * MARC-8 character set to Unicode (see marc8-tables.ts). Encoding remains
+ * conservative: ASCII plus ANSEL Latin/combining characters are supported, and
+ * unsupported characters become '?'.
+ *
+ * Chinese, Japanese and Korean text (EACC, a three-byte set) is recognized but
+ * not decoded: each character becomes U+FFFD.
  */
 
+import type { CharacterTable } from './marc8-tables';
+import {
+  ANSEL,
+  ARABIC,
+  CONTROLS,
+  CYRILLIC,
+  EXTENDED_ARABIC,
+  EXTENDED_CYRILLIC,
+  GREEK,
+  GREEK_SYMBOLS,
+  HEBREW,
+  SUBSCRIPTS,
+  SUPERSCRIPTS,
+} from './marc8-tables';
+
 const ESCAPE = 0x1b;
+const SPACE = 0x20;
 const REPLACEMENT = '\uFFFD';
 
-type SingleByteSet =
-  | 'ascii'
-  | 'ansel'
-  | 'greek'
-  | 'hebrew'
-  | 'cyrillic'
-  | 'arabic'
-  | 'subscript'
-  | 'superscript';
-type CharSet = SingleByteSet | 'eacc';
+type CharSet = 'ascii' | 'eacc' | CharacterTable;
 
 interface DecodeState {
   g0: CharSet;
   g1: CharSet;
 }
 
-// MARC-8 ANSEL Extended Latin non-combining chars, indexed as G0/G1 positions.
-const ANSEL_NON_COMBINING: ReadonlyMap<number, string> = new Map([
-  [0x21, 'Ł'],
-  [0x22, 'Ø'],
-  [0x23, 'Đ'],
-  [0x24, 'Þ'],
-  [0x25, 'Æ'],
-  [0x26, 'Œ'],
-  [0x27, 'ʹ'],
-  [0x28, '·'],
-  [0x29, '♭'],
-  [0x2a, '®'],
-  [0x2b, '±'],
-  [0x2c, 'Ơ'],
-  [0x2d, 'Ư'],
-  [0x2e, 'ʼ'],
-  [0x30, 'ʻ'],
-  [0x31, 'ł'],
-  [0x32, 'ø'],
-  [0x33, 'đ'],
-  [0x34, 'þ'],
-  [0x35, 'æ'],
-  [0x36, 'œ'],
-  [0x37, 'ʺ'],
-  [0x38, 'ı'],
-  [0x39, '£'],
-  [0x3a, 'ð'],
-  [0x3b, 'ơ'],
-  [0x3c, 'ư'],
-  [0x3f, '°'],
-]);
-
-// ANSEL combining diacritics. MARC-8 places these before the base character.
-const ANSEL_COMBINING: ReadonlyMap<number, string> = new Map([
-  [0x60, '\u0309'],
-  [0x61, '\u0300'],
-  [0x62, '\u0301'],
-  [0x63, '\u0302'],
-  [0x64, '\u0303'],
-  [0x65, '\u0304'],
-  [0x66, '\u0306'],
-  [0x67, '\u0307'],
-  [0x68, '\u0308'],
-  [0x69, '\u030c'],
-  [0x6a, '\u030a'],
-  [0x6b, '\ufe20'],
-  [0x6c, '\ufe21'],
-  [0x6d, '\u0315'],
-  [0x6e, '\u030b'],
-  [0x6f, '\u0310'],
-  [0x70, '\u0327'],
-  [0x71, '\u0328'],
-  [0x72, '\u0323'],
-  [0x73, '\u0324'],
-  [0x74, '\u0325'],
-  [0x75, '\u0333'],
-  [0x76, '\u0332'],
-  [0x77, '\u0326'],
-  [0x78, '\u031c'],
-  [0x79, '\u032e'],
-  [0x7a, '\ufe22'],
-  [0x7b, '\ufe23'],
-  [0x7e, '\u0313'],
-]);
-
-const COMBINING_REVERSE: ReadonlyMap<string, number> = new Map(
-  Array.from(ANSEL_COMBINING.entries()).map(([k, v]) => [v, k + 0x80])
-);
-
-const NON_COMBINING_REVERSE: ReadonlyMap<string, number> = new Map(
-  Array.from(ANSEL_NON_COMBINING.entries()).map(([k, v]) => [v, k + 0x80])
-);
-
-const BASIC_GREEK: ReadonlyMap<number, string> = tableFromString(
-  0x41,
-  'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ',
-  0x61,
-  'αβγδεζηθικλμνξοπρστυφχψω'
-);
-
-const BASIC_HEBREW: ReadonlyMap<number, string> = tableFromString(
-  0x60,
-  'אבגדהוזחטיךכלםמןנסעףפץצקרשת'
-);
-
-const BASIC_CYRILLIC: ReadonlyMap<number, string> = tableFromString(
-  0x41,
-  'АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ',
-  0x61,
-  'абвгдежзийклмнопрстуфхцчшщъыьэюя'
-);
-
-const BASIC_ARABIC: ReadonlyMap<number, string> = new Map([
-  [0x21, 'ء'],
-  [0x22, 'آ'],
-  [0x23, 'أ'],
-  [0x24, 'ؤ'],
-  [0x25, 'إ'],
-  [0x26, 'ئ'],
-  [0x27, 'ا'],
-  [0x28, 'ب'],
-  [0x29, 'ة'],
-  [0x2a, 'ت'],
-  [0x2b, 'ث'],
-  [0x2c, 'ج'],
-  [0x2d, 'ح'],
-  [0x2e, 'خ'],
-  [0x2f, 'د'],
-  [0x30, 'ذ'],
-  [0x31, 'ر'],
-  [0x32, 'ز'],
-  [0x33, 'س'],
-  [0x34, 'ش'],
-  [0x35, 'ص'],
-  [0x36, 'ض'],
-  [0x37, 'ط'],
-  [0x38, 'ظ'],
-  [0x39, 'ع'],
-  [0x3a, 'غ'],
-  [0x41, 'ف'],
-  [0x42, 'ق'],
-  [0x43, 'ك'],
-  [0x44, 'ل'],
-  [0x45, 'م'],
-  [0x46, 'ن'],
-  [0x47, 'ه'],
-  [0x48, 'و'],
-  [0x49, 'ى'],
-  [0x4a, 'ي'],
-]);
-
-const SUBSCRIPT: ReadonlyMap<number, string> = new Map([
-  [0x28, '₍'],
-  [0x29, '₎'],
-  [0x2b, '₊'],
-  [0x2d, '₋'],
-  [0x30, '₀'],
-  [0x31, '₁'],
-  [0x32, '₂'],
-  [0x33, '₃'],
-  [0x34, '₄'],
-  [0x35, '₅'],
-  [0x36, '₆'],
-  [0x37, '₇'],
-  [0x38, '₈'],
-  [0x39, '₉'],
-]);
-
-const SUPERSCRIPT: ReadonlyMap<number, string> = new Map([
-  [0x28, '⁽'],
-  [0x29, '⁾'],
-  [0x2b, '⁺'],
-  [0x2d, '⁻'],
-  [0x30, '⁰'],
-  [0x31, '¹'],
-  [0x32, '²'],
-  [0x33, '³'],
-  [0x34, '⁴'],
-  [0x35, '⁵'],
-  [0x36, '⁶'],
-  [0x37, '⁷'],
-  [0x38, '⁸'],
-  [0x39, '⁹'],
-  [0x6e, 'ⁿ'],
-]);
-
-// WARNING: this table maps only 33 of the ~16,000 official EACC triples.
-// Real CJK content in a MARC-8 record will largely decode to U+FFFD. Catalogs
-// with Chinese/Japanese/Korean material should be supplied as UTF-8
-// (`leader[9] === 'a'`) instead. See README.md for guidance.
-//
-// The decoder recognizes EACC as a three-byte set; unmapped triples emit
-// U+FFFD.
-const EACC: ReadonlyMap<number, string> = new Map([
-  [0x212121, '一'],
-  [0x212122, '丁'],
-  [0x212123, '七'],
-  [0x212124, '万'],
-  [0x212125, '丈'],
-  [0x212126, '三'],
-  [0x212127, '上'],
-  [0x212128, '下'],
-  [0x212129, '不'],
-  [0x21212a, '与'],
-  [0x21212b, '丐'],
-  [0x21212c, '丑'],
-  [0x21212d, '且'],
-  [0x21212e, '世'],
-  [0x21212f, '丘'],
-  [0x212130, '丙'],
-  [0x212131, '业'],
-  [0x212132, '丛'],
-  [0x212133, '东'],
-  [0x212134, '丝'],
-  [0x212135, '丞'],
-  [0x212136, '丟'],
-  [0x212137, '丠'],
-  [0x212138, '両'],
-  [0x212139, '丢'],
-  [0x21213a, '两'],
-  [0x21213b, '严'],
-  [0x21213c, '並'],
-  [0x21213d, '丧'],
-  [0x21213e, '丨'],
-  [0x21213f, '个'],
-  [0x212140, '丫'],
-  [0x212141, '中'],
-  [0x212142, '丰'],
-]);
-
-const SINGLE_BYTE_TABLES: Readonly<Record<SingleByteSet, ReadonlyMap<number, string>>> = {
-  ascii: new Map(),
-  ansel: mergeMaps(ANSEL_NON_COMBINING, ANSEL_COMBINING),
-  greek: BASIC_GREEK,
-  hebrew: BASIC_HEBREW,
-  cyrillic: BASIC_CYRILLIC,
-  arabic: BASIC_ARABIC,
-  subscript: SUBSCRIPT,
-  superscript: SUPERSCRIPT,
-};
-
-function tableFromString(
-  ...chunks: [number, string, ...Array<number | string>]
-): ReadonlyMap<number, string> {
-  const table = new Map<number, string>();
-  for (let i = 0; i < chunks.length; i += 2) {
-    const start = chunks[i] as number;
-    const chars = chunks[i + 1] as string;
-    Array.from(chars).forEach((char, offset) => table.set(start + offset, char));
-  }
-  return table;
+interface Decoded {
+  readonly char: string;
+  /** True if the character modifies the base character that follows it. */
+  readonly combining: boolean;
 }
 
-function mergeMaps(...maps: ReadonlyMap<number, string>[]): ReadonlyMap<number, string> {
-  const merged = new Map<number, string>();
-  for (const map of maps) {
-    for (const [key, value] of map) merged.set(key, value);
+const UNDECODABLE: Decoded = { char: REPLACEMENT, combining: false };
+
+// Unicode to MARC-8 bytes. ANSEL is used from G1, so its codes get the high bit.
+const COMBINING_REVERSE = new Map<string, number>();
+const NON_COMBINING_REVERSE = new Map<string, number>();
+for (const { chars, combining } of [ANSEL, CONTROLS]) {
+  for (const [code, char] of chars) {
+    (combining.has(char) ? COMBINING_REVERSE : NON_COMBINING_REVERSE).set(char, code + 0x80);
   }
-  return merged;
 }
 
 function isCombiningMark(char: string): boolean {
@@ -272,24 +59,14 @@ function isCombiningMark(char: string): boolean {
   return (code >= 0x0300 && code <= 0x036f) || (code >= 0xfe20 && code <= 0xfe2f);
 }
 
-function normalizedCode(byte: number, isG1: boolean): number {
-  return isG1 ? byte - 0x80 : byte;
-}
-
-function decodeSingleByte(byte: number, set: SingleByteSet, isG1: boolean): string {
-  const code = normalizedCode(byte, isG1);
-  if (set === 'ascii')
-    return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : REPLACEMENT;
-  return SINGLE_BYTE_TABLES[set].get(code) ?? REPLACEMENT;
-}
-
-function decodeEacc(bytes: Uint8Array, pos: number, isG1: boolean): { char: string; next: number } {
-  if (pos + 2 >= bytes.length) return { char: REPLACEMENT, next: bytes.length };
-  const b1 = normalizedCode(bytes[pos]!, isG1);
-  const b2 = normalizedCode(bytes[pos + 1]!, isG1);
-  const b3 = normalizedCode(bytes[pos + 2]!, isG1);
-  const key = (b1 << 16) | (b2 << 8) | b3;
-  return { char: EACC.get(key) ?? REPLACEMENT, next: pos + 3 };
+function decodeSingleByte(code: number, set: Exclude<CharSet, 'eacc'>): Decoded {
+  if (set === 'ascii') {
+    return code > SPACE && code <= 0x7e
+      ? { char: String.fromCharCode(code), combining: false }
+      : UNDECODABLE;
+  }
+  const char = set.chars.get(code);
+  return char === undefined ? UNDECODABLE : { char, combining: set.combining.has(char) };
 }
 
 function designate(
@@ -300,6 +77,12 @@ function designate(
   if (pos + 1 >= bytes.length) return { char: REPLACEMENT, next: bytes.length };
 
   const first = bytes[pos + 1]!;
+
+  // One-character escapes, always to G0: ESC g, b or p, and ESC s back to ASCII.
+  if (first === 0x73) return { char: '', next: updateState(state, 'g0', 'ascii', pos + 2) };
+  if (first === 0x62 || first === 0x67 || first === 0x70) {
+    return { char: '', next: updateState(state, 'g0', characterSetForFinal(first)!, pos + 2) };
+  }
 
   let target: keyof DecodeState | undefined;
   let finalIndex: number;
@@ -356,25 +139,27 @@ function characterSetForFinal(final: number): CharSet | undefined {
     case 0x31:
       return 'eacc';
     case 0x32:
-      return 'hebrew';
+      return HEBREW;
     case 0x33:
-      return 'arabic';
+      return ARABIC;
     case 0x34:
-      return 'cyrillic';
+      return EXTENDED_ARABIC;
     case 0x42:
       return 'ascii';
     case 0x45:
-      return 'ansel';
+      return ANSEL;
     case 0x4e:
-      return 'cyrillic';
+      return CYRILLIC;
     case 0x51:
-      return 'greek';
+      return EXTENDED_CYRILLIC;
     case 0x53:
-      return 'greek';
+      return GREEK;
     case 0x62:
-      return 'subscript';
+      return SUBSCRIPTS;
+    case 0x67:
+      return GREEK_SYMBOLS;
     case 0x70:
-      return 'superscript';
+      return SUPERSCRIPTS;
     default:
       return undefined;
   }
@@ -384,17 +169,17 @@ function characterSetForFinal(final: number): CharSet | undefined {
  * Convert a MARC-8-encoded byte sequence to a Unicode string.
  *
  * Escape-designated G0/G1 sets are decoded instead of skipped. Unknown bytes,
- * unsupported designators, and unmapped EACC triples produce U+FFFD.
+ * unsupported designators, and EACC (CJK) characters produce U+FFFD. MARC-8
+ * can't represent U+FFFD itself, so any in the result marks text that was lost.
  */
 export function marc8ToUnicode(bytes: Uint8Array): string {
-  const state: DecodeState = { g0: 'ascii', g1: 'ansel' };
+  const state: DecodeState = { g0: 'ascii', g1: ANSEL };
   const out: string[] = [];
   let pendingCombining = '';
   let i = 0;
 
-  const emit = (char: string): void => {
-    if (!char) return;
-    if (isCombiningMark(char)) {
+  const emit = ({ char, combining }: Decoded): void => {
+    if (combining) {
       pendingCombining += char;
       return;
     }
@@ -406,18 +191,25 @@ export function marc8ToUnicode(bytes: Uint8Array): string {
     const byte = bytes[i]!;
 
     if (byte === ESCAPE) {
-      const result = designate(bytes, i, state);
-      emit(result.char);
-      i = result.next;
+      const { char, next } = designate(bytes, i, state);
+      if (char) emit({ char, combining: false });
+      i = next;
       continue;
     }
 
-    if (byte < 0x20) {
-      // Control bytes are passed through as-is. A control byte arriving while
-      // pendingCombining is non-empty will incorrectly attach the accumulated
-      // diacritics to the control character rather than the next base — control
-      // bytes in the middle of field data are non-conformant and rare in practice.
-      emit(String.fromCharCode(byte));
+    if (byte <= SPACE) {
+      // Control bytes are passed through as-is, and a space is a space in every
+      // set. A control byte arriving while pendingCombining is non-empty will
+      // incorrectly attach the accumulated diacritics to the control character
+      // rather than the next base — control bytes in the middle of field data
+      // are non-conformant and rare in practice.
+      emit({ char: String.fromCharCode(byte), combining: false });
+      i++;
+      continue;
+    }
+
+    if (byte >= 0x80 && byte < 0xa0) {
+      emit(decodeSingleByte(byte - 0x80, CONTROLS));
       i++;
       continue;
     }
@@ -425,13 +217,12 @@ export function marc8ToUnicode(bytes: Uint8Array): string {
     const isG1 = byte >= 0xa0;
     const set = isG1 ? state.g1 : state.g0;
     if (set === 'eacc') {
-      const result = decodeEacc(bytes, i, isG1);
-      emit(result.char);
-      i = result.next;
+      emit(UNDECODABLE);
+      i += 3;
       continue;
     }
 
-    emit(decodeSingleByte(byte, set, isG1));
+    emit(decodeSingleByte(isG1 ? byte - 0x80 : byte, set));
     i++;
   }
 

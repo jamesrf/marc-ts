@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { marc8ToUnicode, unicodeToMarc8, unicodeToMarc8WithStats } from '../marc8';
-import { parseMarcBinary } from '../parser';
+import { parseMarcBinary, parseMarcBinaryWithWarnings } from '../parser';
 import { serializeMarcBinary } from '../serializer';
 import { isDataField } from '../types';
 import type { MarcRecord, ControlField, DataField } from '../types';
@@ -134,28 +134,79 @@ describe('marc8ToUnicode', () => {
     expect(typeof marc8ToUnicode(bytes)).toBe('string');
   });
 
-  it('skips escape sequences', () => {
-    // ESC g (switch to Greek) followed by ASCII 'a'
-    const bytes = new Uint8Array([0x1b, 0x67, 0x61]);
-    expect(() => marc8ToUnicode(bytes)).not.toThrow();
+  it('decodes the ANSEL characters at C0-C8', () => {
+    expect(
+      marc8ToUnicode(new Uint8Array([0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8]))
+    ).toBe('°ℓ℗©♯¿¡ß€');
+    expect(marc8ToUnicode(new Uint8Array([0xbf]))).toBe('\uFFFD'); // not assigned
   });
 
-  it('decodes escape-designated Greek instead of dropping text', () => {
+  it('decodes the non-sorting and joiner control characters', () => {
+    expect(marc8ToUnicode(new Uint8Array([0x88, 0x89, 0x8d, 0x8e]))).toBe(
+      '\u0098\u009C\u200D\u200C'
+    );
+  });
+
+  it('decodes one-character escapes for subscripts, superscripts and Greek symbols', () => {
+    // H ESC b 2 ESC s O
+    expect(marc8ToUnicode(new Uint8Array([0x48, ESC, 0x62, 0x32, ESC, 0x73, 0x4f]))).toBe('H₂O');
+    // m ESC p 2 ESC s .
+    expect(marc8ToUnicode(new Uint8Array([0x6d, ESC, 0x70, 0x32, ESC, 0x73, 0x2e]))).toBe('m².');
+    // ESC g a b c ESC s a
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x67, 0x61, 0x62, 0x63, ESC, 0x73, 0x61]))).toBe(
+      'αβγa'
+    );
+  });
+
+  it('decodes escape-designated Greek, with combining accents after their base', () => {
+    // ESC ( S, then: Lambda, acute + omicron, gamma, omicron, final sigma; ESC ( B, A
     expect(
-      marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x51, 0x61, 0x62, ESC, 0x28, 0x42, 0x41]))
-    ).toBe('αβA');
+      marc8ToUnicode(
+        new Uint8Array([
+          ...[ESC, 0x28, 0x53, 0x4e, 0x22, 0x72, 0x64, 0x72, 0x77],
+          ...[ESC, 0x28, 0x42, 0x41],
+        ])
+      )
+    ).toBe('Λο\u0301γοςA');
   });
 
   it('decodes escape-designated Hebrew', () => {
     expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x32, 0x60, 0x61, 0x62]))).toBe('אבג');
   });
 
+  it('places Hebrew points and Arabic vowel marks after their base letter', () => {
+    // sheva (47) precedes bet (61) in MARC-8
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x32, 0x47, 0x61]))).toBe('ב\u05B0');
+    // fatha (6E) precedes beh (48) in MARC-8
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x33, 0x6e, 0x48]))).toBe('ب\u064E');
+  });
+
   it('decodes escape-designated Cyrillic', () => {
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x4e, 0x61, 0x62, 0x63]))).toBe('абв');
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x4e, 0x41, 0x42, 0x57]))).toBe('абв');
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x4e, 0x61, 0x62, 0x77]))).toBe('АБВ');
+  });
+
+  it('decodes spaces, digits and punctuation inside a non-Latin set', () => {
+    expect(
+      marc8ToUnicode(
+        new Uint8Array([
+          ...[ESC, 0x28, 0x4e, 0x6d, 0x49, 0x52, 0x20, 0x49, 0x20, 0x4d, 0x49, 0x52],
+          ...[0x2c, 0x20, 0x31, 0x39],
+        ])
+      )
+    ).toBe('Мир и мир, 19');
+  });
+
+  it('decodes Extended Cyrillic and Extended Arabic designated to G1', () => {
+    // ESC ) Q: ghe with upturn (C0), capital Dje (E1)
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x29, 0x51, 0xc0, 0xe1]))).toBe('ґЂ');
+    // ESC ) 4: peh (A9)
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x29, 0x34, 0xa9]))).toBe('پ');
   });
 
   it('decodes escape-designated Arabic', () => {
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x33, 0x27, 0x28, 0x2a]))).toBe('ابت');
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x33, 0x63, 0x4a, 0x47, 0x48]))).toBe('كتاب');
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x33, 0x2c, 0x31]))).toBe('،١');
   });
 
   it('decodes escape-designated subscript and superscript sets', () => {
@@ -164,9 +215,16 @@ describe('marc8ToUnicode', () => {
     );
   });
 
-  it('decodes mapped EACC triples and replaces unmapped triples', () => {
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x24, 0x31, 0x21, 0x21, 0x41]))).toBe('中');
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x24, 0x31, 0x7e, 0x7e, 0x7e]))).toBe('�');
+  it('replaces each EACC triple with one U+FFFD and keeps the text around it', () => {
+    // ESC $ 1, two triples, a space, ESC ( B, A
+    expect(
+      marc8ToUnicode(
+        new Uint8Array([
+          ...[ESC, 0x24, 0x31, 0x21, 0x30, 0x21, 0x21, 0x30, 0x34, 0x20],
+          ...[ESC, 0x28, 0x42, 0x41],
+        ])
+      )
+    ).toBe('\uFFFD\uFFFD A');
   });
 
   it('emits replacement characters for malformed or unknown escape sequences', () => {
@@ -189,23 +247,27 @@ describe('marc8ToUnicode', () => {
   });
 
   it('designates G1 set via ESC ) and decodes G1 bytes', () => {
-    // ESC ) Q designates Greek to G1; byte 0xE1 (≥ 0xA0, so G1) normalizes to 0x61 → α
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x29, 0x51, 0xe1]))).toBe('α');
+    // ESC ) S designates Greek to G1; byte 0xE1 (≥ 0xA0, so G1) normalizes to 0x61 → α
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x29, 0x53, 0xe1]))).toBe('α');
   });
 
   it('designates G0 via alternate ESC , intermediate', () => {
-    // ESC , Q is equivalent to ESC ( Q for G0 designation
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x2c, 0x51, 0x61]))).toBe('α');
+    // ESC , S is equivalent to ESC ( S for G0 designation
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x2c, 0x53, 0x61]))).toBe('α');
   });
 
   it('designates EACC to G0 via standard ESC $ ( form', () => {
-    // ESC $ ( 1 is the canonical EACC G0 designation; bytes 0x21 0x21 0x41 → 中
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x24, 0x28, 0x31, 0x21, 0x21, 0x41]))).toBe('中');
+    // ESC $ ( 1 is the canonical EACC G0 designation; three bytes make one character
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x24, 0x28, 0x31, 0x21, 0x30, 0x34]))).toBe(
+      '\uFFFD'
+    );
   });
 
   it('designates EACC to G1 via ESC $ ) and decodes G1 EACC bytes', () => {
-    // ESC $ ) 1 designates EACC to G1; G1 bytes 0xA1 0xA1 0xC1 normalize to 0x21 0x21 0x41 → 中
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x24, 0x29, 0x31, 0xa1, 0xa1, 0xc1]))).toBe('中');
+    // ESC $ ) 1 designates EACC to G1; G0 stays ASCII
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x24, 0x29, 0x31, 0xa1, 0xb0, 0xb4, 0x41]))).toBe(
+      '\uFFFDA'
+    );
   });
 
   it('emits replacement for ESC $ when no byte follows', () => {
@@ -213,8 +275,8 @@ describe('marc8ToUnicode', () => {
   });
 
   it('consumes 0x21 intermediate byte in designation', () => {
-    // ESC ( ! Q — 0x21 is an optional intermediate; final byte 0x51 → Greek
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x21, 0x51, 0x61]))).toBe('α');
+    // ESC ) ! E — the documented form for ANSEL, with 0x21 before the final byte
+    expect(marc8ToUnicode(new Uint8Array([ESC, 0x29, 0x21, 0x45, 0xa1]))).toBe('Ł');
   });
 
   it('emits replacement when truncated after 0x21 intermediate', () => {
@@ -236,12 +298,7 @@ describe('marc8ToUnicode', () => {
     expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x45, 0x2f]))).toBe('�');
   });
 
-  it('ESC ( 4 designates Cyrillic alt to G0 (0x34 case)', () => {
-    // final byte 0x34 → Cyrillic; byte 0x61 → а
-    expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x34, 0x61]))).toBe('а');
-  });
-
-  it('ESC ( S designates Greek USMARC to G0 (0x53 case)', () => {
+  it('ESC ( S designates Basic Greek to G0 (0x53 case)', () => {
     // final byte 0x53 → Greek; byte 0x61 → α
     expect(marc8ToUnicode(new Uint8Array([ESC, 0x28, 0x53, 0x61]))).toBe('α');
   });
@@ -300,6 +357,20 @@ describe('unicodeToMarc8', () => {
     expect(decoded).toBe(text);
   });
 
+  it('encodes the ANSEL characters at C0-C8', () => {
+    const { bytes, lossyCount } = unicodeToMarc8WithStats('°ℓ℗©♯¿¡ß€');
+    expect(Array.from(bytes)).toEqual([0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8]);
+    expect(lossyCount).toBe(0);
+  });
+
+  it('encodes the non-sorting and joiner control characters', () => {
+    const { bytes, lossyCount } = unicodeToMarc8WithStats('\u0098The \u009Ccat\u200D\u200C');
+    expect(Array.from(bytes)).toEqual([
+      ...[0x88, 0x54, 0x68, 0x65, 0x20, 0x89, 0x63, 0x61, 0x74, 0x8d, 0x8e],
+    ]);
+    expect(lossyCount).toBe(0);
+  });
+
   it('round-trips accented characters with diacritics through encode → decode', () => {
     const text = 'éàü';
     const encoded = unicodeToMarc8(text);
@@ -333,9 +404,7 @@ describe('unicodeToMarc8', () => {
 });
 
 describe('EACC coverage (documented limitation)', () => {
-  it('decodes unmapped EACC triples to U+FFFD', () => {
-    // Pick an EACC triple that is definitely not in the 33-entry table.
-    // 0x21 0x70 0x70 is well past the mapped range (0x21 0x21 0x21..0x42).
+  it('decodes EACC triples to U+FFFD', () => {
     // Build a MARC-8 stream that switches to EACC then emits one triple.
     const bytes = new Uint8Array([
       ESC,
@@ -343,7 +412,7 @@ describe('EACC coverage (documented limitation)', () => {
       0x31, // designate G0 = EACC (multi-byte)
       0x70,
       0x70,
-      0x70, // unmapped triple
+      0x70, // one three-byte character
     ]);
     const decoded = marc8ToUnicode(bytes);
     expect(decoded).toContain('�');
@@ -466,7 +535,7 @@ describe('MARC8 parser integration', () => {
       encodeAscii('10'),
       new Uint8Array([SUBFIELD_DELIMITER]),
       encodeAscii('aGreek '),
-      new Uint8Array([ESC, 0x28, 0x51]),
+      new Uint8Array([ESC, 0x28, 0x53]),
       encodeAscii('ab'),
       new Uint8Array([ESC, 0x28, 0x42]),
       encodeAscii(' Hebrew '),
@@ -484,5 +553,98 @@ describe('MARC8 parser integration', () => {
     expect(field && isDataField(field) ? field.subfields[0]?.value : undefined).toBe(
       'Greek αβ Hebrew אב'
     );
+  });
+});
+
+describe('decoding loss warnings', () => {
+  const CJK = [ESC, 0x24, 0x31, 0x21, 0x30, 0x34, ESC, 0x28, 0x42];
+  const subfield = (code: string, bytes: number[]): Uint8Array =>
+    concatBytes(new Uint8Array([SUBFIELD_DELIMITER]), encodeAscii(code), new Uint8Array(bytes));
+  const asUtf8 = (buffer: Uint8Array): Uint8Array => {
+    const copy = buffer.slice();
+    copy[9] = 0x61; // leader/09 = 'a'
+    return copy;
+  };
+
+  it('reports MARC-8 text that cannot be decoded, once per field', () => {
+    const buffer = buildMarc8Record([
+      { tag: '001', data: 'loss001' },
+      {
+        tag: '245',
+        rawBytes: concatBytes(
+          encodeAscii('10'),
+          subfield('a', CJK),
+          subfield('b', [0x41]),
+          subfield('c', CJK)
+        ),
+      },
+    ]);
+
+    const { record, warnings } = parseMarcBinaryWithWarnings(buffer).results[0]!;
+
+    expect(record?.fields).toHaveLength(2);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ type: 'encoding_error', tag: '245' });
+    expect(warnings[0]?.message).toContain('$a, $c');
+    expect(warnings[0]?.message).toContain('MARC-8');
+  });
+
+  it('reports lost text in a control field', () => {
+    const buffer = buildMarc8Record([{ tag: '001', rawBytes: new Uint8Array([0x41, 0xff]) }]);
+    const { warnings } = parseMarcBinaryWithWarnings(buffer).results[0]!;
+    expect(warnings).toEqual([expect.objectContaining({ type: 'encoding_error', tag: '001' })]);
+  });
+
+  it('reports bytes that are not valid UTF-8', () => {
+    // Latin-1 "Café" in a record flagged as UTF-8
+    const buffer = asUtf8(
+      buildMarc8Record([
+        {
+          tag: '245',
+          rawBytes: concatBytes(encodeAscii('10'), subfield('a', [0x43, 0x61, 0x66, 0xe9])),
+        },
+      ])
+    );
+    const { warnings } = parseMarcBinaryWithWarnings(buffer).results[0]!;
+    expect(warnings).toEqual([expect.objectContaining({ type: 'encoding_error', tag: '245' })]);
+    expect(warnings[0]?.message).toContain('UTF-8');
+  });
+
+  it('does not report a U+FFFD that is really in the UTF-8 source', () => {
+    const buffer = asUtf8(
+      buildMarc8Record([
+        { tag: '245', rawBytes: concatBytes(encodeAscii('10'), subfield('a', [0xef, 0xbf, 0xbd])) },
+      ])
+    );
+    expect(parseMarcBinaryWithWarnings(buffer).results[0]?.warnings).toEqual([]);
+  });
+
+  it('does not report clean MARC-8 text', () => {
+    const buffer = buildMarc8Record([
+      { tag: '260', rawBytes: concatBytes(encodeAscii('  '), subfield('c', [0xc3, 0x31])) },
+    ]);
+    expect(parseMarcBinaryWithWarnings(buffer).results[0]?.warnings).toEqual([]);
+  });
+
+  it('does not throw in strict mode', () => {
+    const buffer = buildMarc8Record([
+      { tag: '245', rawBytes: concatBytes(encodeAscii('10'), subfield('a', CJK)) },
+    ]);
+    const { record, warnings } = parseMarcBinaryWithWarnings(buffer, { strict: true }).results[0]!;
+    expect(record?.fields).toHaveLength(1);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('keeps every field when more fields lose text than maxWarnings allows', () => {
+    const fields = Array.from({ length: 150 }, () => ({
+      tag: '650',
+      rawBytes: concatBytes(encodeAscii(' 0'), subfield('a', CJK)),
+    }));
+    for (const strict of [false, true]) {
+      const { record, warnings } = parseMarcBinaryWithWarnings(buildMarc8Record(fields), { strict })
+        .results[0]!;
+      expect(record?.fields).toHaveLength(150);
+      expect(warnings).toHaveLength(100);
+    }
   });
 });

@@ -28,6 +28,8 @@ const FIELD_LENGTH_SIZE = 4;
 
 // Shared TextDecoder for performance - safe to reuse as UTF-8 decoding is stateless
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const REPLACEMENT = '\uFFFD';
 
 /**
  * Best-effort decoder used when the primary decode raises. Falls back to a
@@ -36,6 +38,34 @@ const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
  */
 function bestEffortDecode(bytes: Uint8Array): string {
   return UTF8_DECODER.decode(bytes);
+}
+
+/** Text decoded from a record, and whether any of it was lost (became U+FFFD). */
+interface DecodedText {
+  readonly text: string;
+  readonly lossy: boolean;
+}
+
+type TextDecode = (bytes: Uint8Array) => DecodedText;
+
+function decodeMarc8(bytes: Uint8Array): DecodedText {
+  const text = marc8ToUnicode(bytes);
+  return { text, lossy: text.includes(REPLACEMENT) };
+}
+
+function decodeUtf8(bytes: Uint8Array): DecodedText {
+  const text = UTF8_DECODER.decode(bytes);
+  return { text, lossy: text.includes(REPLACEMENT) && !isValidUtf8(bytes) };
+}
+
+/** Tells U+FFFD that is really in the source apart from U+FFFD standing in for bad bytes. */
+function isValidUtf8(bytes: Uint8Array): boolean {
+  try {
+    STRICT_UTF8_DECODER.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -147,24 +177,27 @@ function parseMarcRecord(buffer: Uint8Array, options: ParseOptions = {}): ParseR
     if (strict) throw new Error(warning.message);
     warnings.push(warning);
   }
-  const decodeBytes: (b: Uint8Array) => string = isMarc8
-    ? marc8ToUnicode
-    : (b) => UTF8_DECODER.decode(b);
+
+  // Text lost while decoding is collected apart from `warnings`: it never throws
+  // in strict mode (the record's structure is intact), and it must not count
+  // towards the maxWarnings limit that stops parsing, or fields would be dropped.
+  const losses: MarcWarning[] = [];
 
   // Parse fields using directory entries
   const fields = parseFields(
     buffer,
     directoryEntries,
     baseAddress,
-    decodeBytes,
+    isMarc8 ? decodeMarc8 : decodeUtf8,
     warnings,
+    losses,
     strict,
     maxWarnings
   );
 
   return {
     record: { leader, fields },
-    warnings,
+    warnings: [...warnings, ...losses.slice(0, Math.max(0, maxWarnings - warnings.length))],
   };
 }
 
@@ -346,8 +379,9 @@ function parseFields(
   buffer: Uint8Array,
   directoryEntries: DirectoryEntry[],
   baseAddress: number,
-  decodeBytes: (b: Uint8Array) => string,
+  decodeBytes: TextDecode,
   warnings: MarcWarning[],
+  losses: MarcWarning[],
   strict: boolean,
   maxWarnings: number
 ): (ControlField | DataField)[] {
@@ -407,8 +441,9 @@ function parseFields(
     // Control field (00X): no indicators, just data
     if (entry.tag.startsWith('00')) {
       try {
-        const data = decodeBytes(fieldBytes);
-        fields.push({ tag: entry.tag, data });
+        const { text, lossy } = decodeBytes(fieldBytes);
+        fields.push({ tag: entry.tag, data: text });
+        if (lossy) losses.push(lossWarning(entry.tag, start, decodeBytes));
       } catch (error) {
         const warning = createWarning(
           'encoding_error',
@@ -445,7 +480,7 @@ function parseFields(
       const indicator2 = String.fromCharCode(fieldBytes[1] ?? 0);
       const subfieldBytes = fieldBytes.slice(2); // Skip 2 indicator bytes
 
-      const subfields = parseSubfields(
+      const { subfields, lossyCodes } = parseSubfields(
         subfieldBytes,
         decodeBytes,
         entry.tag,
@@ -453,6 +488,9 @@ function parseFields(
         strict,
         maxWarnings
       );
+      if (lossyCodes.length > 0) {
+        losses.push(lossWarning(entry.tag, start, decodeBytes, lossyCodes));
+      }
 
       fields.push({
         tag: entry.tag,
@@ -475,18 +513,38 @@ function parseFields(
   return fields;
 }
 
+/** Warning for a field (and the subfields, if any) whose text could not all be decoded. */
+function lossWarning(
+  tag: string,
+  position: number,
+  decodeBytes: TextDecode,
+  codes: readonly string[] = []
+): MarcWarning {
+  const where = codes.length > 0 ? ` ${codes.map((code) => `$${code}`).join(', ')}` : '';
+  const encoding = decodeBytes === decodeMarc8 ? 'MARC-8' : 'UTF-8';
+  return createWarning(
+    'encoding_error',
+    `Field ${tag}${where} has text that could not be decoded from ${encoding}; ` +
+      `it was replaced with U+FFFD.`,
+    position,
+    tag
+  );
+}
+
 /**
- * Parse subfields from a data field.
+ * Parse subfields from a data field. `lossyCodes` lists the codes of subfields
+ * whose text could not all be decoded.
  */
 function parseSubfields(
   subfieldBytes: Uint8Array,
-  decodeBytes: (b: Uint8Array) => string,
+  decodeBytes: TextDecode,
   tag: string,
   warnings: MarcWarning[],
   strict: boolean,
   maxWarnings: number
-): Subfield[] {
+): { subfields: Subfield[]; lossyCodes: string[] } {
   const subfields: Subfield[] = [];
+  const lossyCodes: string[] = [];
   let i = 0;
 
   while (i < subfieldBytes.length) {
@@ -532,8 +590,9 @@ function parseSubfields(
 
     const valueBytes = subfieldBytes.slice(valueStart, i);
     try {
-      const value = decodeBytes(valueBytes);
-      subfields.push({ code, value });
+      const { text, lossy } = decodeBytes(valueBytes);
+      subfields.push({ code, value: text });
+      if (lossy && !lossyCodes.includes(code)) lossyCodes.push(code);
     } catch (error) {
       const warning = createWarning(
         'encoding_error',
@@ -550,7 +609,7 @@ function parseSubfields(
     }
   }
 
-  return subfields;
+  return { subfields, lossyCodes };
 }
 
 /**

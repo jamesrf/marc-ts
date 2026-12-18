@@ -57,7 +57,9 @@ Splits on `0x1D` record terminators and parses each record. Failed records are s
 | `strict`      | `boolean` | `false` | Throw on fatal parse errors instead of skipping       |
 | `maxWarnings` | `number`  | `100`   | Stop collecting warnings after this many (per record) |
 
-Leader byte 9 controls character decoding: `'a'` = UTF-8, `' '` = MARC-8. MARC-8 handles ANSEL Latin, Greek, Hebrew, Cyrillic, Arabic, and sub/superscript scripts. EACC/CJK coverage is minimal (~33 of ~16k triples) — prefer UTF-8 sources for CJK catalogs.
+Leader byte 9 controls character decoding: `'a'` = UTF-8, `' '` = MARC-8. MARC-8 decoding covers every single-byte set in the [Library of Congress code tables](https://www.loc.gov/marc/specifications/codetables.xml): ANSEL Latin, Greek, Hebrew, Cyrillic and Arabic (basic and extended), Greek symbols, and sub/superscripts. Chinese, Japanese and Korean text (EACC) is not decoded: each character becomes U+FFFD, so prefer UTF-8 sources for CJK catalogs.
+
+Text that can't be decoded, from MARC-8 or from invalid UTF-8, becomes U+FFFD. `parseMarcBinaryWithWarnings` reports it as one `encoding_error` warning per field. This never throws, even with `strict: true`.
 
 #### `parseMarcBinaryWithWarnings(buffer, options?): ParseBatchResult`
 
