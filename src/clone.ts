@@ -2,8 +2,8 @@
  * Deep cloning and equality checking for MARC records.
  */
 
-import type { MarcRecord, ControlField, DataField } from './types';
-import { isControlField } from './types';
+import type { MarcRecord, ControlField, DataField } from './types.js';
+import { isControlField } from './types.js';
 
 /**
  * Create a deep clone of a MARC record.
@@ -70,14 +70,14 @@ export function recordsEqual(a: MarcRecord, b: MarcRecord, ignoreFieldOrder = fa
   if (a.leader !== b.leader) return false;
   if (a.fields.length !== b.fields.length) return false;
 
-  const fieldsA = ignoreFieldOrder ? [...a.fields].sort(compareFields) : a.fields;
-  const fieldsB = ignoreFieldOrder ? [...b.fields].sort(compareFields) : b.fields;
+  if (ignoreFieldOrder) {
+    const keysA = a.fields.map(fieldKey).sort();
+    const keysB = b.fields.map(fieldKey).sort();
+    return keysA.every((key, i) => key === keysB[i]);
+  }
 
-  for (let i = 0; i < fieldsA.length; i++) {
-    const fieldA = fieldsA[i];
-    const fieldB = fieldsB[i];
-    if (!fieldA || !fieldB) return false;
-    if (!fieldsEqual(fieldA, fieldB)) return false;
+  for (let i = 0; i < a.fields.length; i++) {
+    if (!fieldsEqual(a.fields[i]!, b.fields[i]!)) return false;
   }
 
   return true;
@@ -125,9 +125,16 @@ export function fieldsEqual(a: ControlField | DataField, b: ControlField | DataF
   return false; // One is control field, other is data field
 }
 
-/**
- * Compare function for sorting fields by tag.
- */
-function compareFields(a: ControlField | DataField, b: ControlField | DataField): number {
-  return a.tag.localeCompare(b.tag);
+/** A string that is the same for two fields exactly when {@link fieldsEqual} is true. */
+function fieldKey(field: ControlField | DataField): string {
+  return JSON.stringify(
+    isControlField(field)
+      ? [field.tag, field.data]
+      : [
+          field.tag,
+          field.indicator1,
+          field.indicator2,
+          field.subfields.map((sf) => [sf.code, sf.value]),
+        ]
+  );
 }

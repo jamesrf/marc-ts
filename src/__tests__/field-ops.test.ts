@@ -335,3 +335,28 @@ describe('Field Operations', () => {
     });
   });
 });
+
+describe('insertGroupedField() with letters in tags', () => {
+  const field = (tag: string): DataField => ({
+    tag,
+    indicator1: ' ',
+    indicator2: ' ',
+    subfields: [{ code: 'a', value: 'x' }],
+  });
+  const insert = (tags: string[], tag: string) =>
+    insertGroupedField(
+      { leader: '00000nam a2200000 a 4500', fields: tags.map(field) },
+      field(tag)
+    ).fields.map((f) => f.tag);
+
+  it.each([
+    [['001', '245', '599', '650'], '59A', ['001', '245', '599', '59A', '650']],
+    [['001', '245', '59A', '700'], '650', ['001', '245', '59A', '650', '700']],
+    [['001', '59B', '650'], '59A', ['001', '59A', '59B', '650']],
+    [['001', 'FMT', '245', '700'], '650', ['001', 'FMT', '245', '650', '700']],
+    [['001', '245'], 'FMT', ['001', '245', 'FMT']],
+    [['001', '650', '650', '651'], '650', ['001', '650', '650', '650', '651']],
+  ])('into %j puts %s in order', (tags, tag, expected) => {
+    expect(insert(tags, tag)).toEqual(expected);
+  });
+});

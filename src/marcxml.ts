@@ -18,9 +18,10 @@ import type {
   ParseResult,
   ParseBatchResult,
   MarcWarning,
-} from './types';
-import { isControlField } from './types';
-import { createWarning } from './warnings';
+} from './types.js';
+import { isControlField } from './types.js';
+import { unicodeLeader } from './leader.js';
+import { createWarning } from './warnings.js';
 
 // ─── XML entity handling ─────────────────────────────────────────────────────
 
@@ -234,6 +235,15 @@ function emitWarning(warnings: MarcWarning[], warning: MarcWarning, options: Par
 }
 
 /**
+ * Read a leader from its element's text. Blanks at either end are leader positions,
+ * so they are kept if the text is exactly a leader. Otherwise they are taken for
+ * indentation, as when the leader is on a line of its own.
+ */
+function parseLeaderText(text: string): string {
+  return text.length === 24 && !/[\t\r\n]/.test(text) ? text : text.trim();
+}
+
+/**
  * Parse one `<record>` element's worth of tokens into a MarcRecord.
  */
 function parseRecordTokens(
@@ -276,7 +286,7 @@ function parseRecordTokens(
       hasLeader = true;
       i++;
       if (i < tokens.length && tokens[i]!.type === 'text') {
-        leader = tokens[i]!.text!.trim();
+        leader = parseLeaderText(tokens[i]!.text!);
         i++;
       }
       if (leader.length !== 24) {
@@ -468,49 +478,47 @@ const XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>\n';
 const COLLECTION_NS = 'xmlns="http://www.loc.gov/MARC21/slim"';
 const INDENT = '  ';
 
-function serializeMarcXmlRecord(record: MarcRecord): string {
-  const lines: string[] = [`<record ${COLLECTION_NS}>`];
-  lines.push(`${INDENT}<leader>${escapeXml(record.leader)}</leader>`);
+/**
+ * Build the lines of one `<record>`, indented one level inside `<collection>`. Each
+ * entry is indented on its own: a value may contain line breaks, so the finished
+ * text can't be split and indented afterwards.
+ */
+function recordLines(record: MarcRecord): string[] {
+  const lines: string[] = [`${INDENT}<record ${COLLECTION_NS}>`];
+  const push = (depth: number, text: string) => lines.push(INDENT.repeat(depth) + text);
+
+  push(2, `<leader>${escapeXml(unicodeLeader(record.leader))}</leader>`);
 
   for (const field of record.fields) {
+    const tag = escapeXml(field.tag);
     if (isControlField(field)) {
-      lines.push(
-        `${INDENT}<controlfield tag="${escapeXml(field.tag)}">${escapeXml(field.data)}</controlfield>`
-      );
+      push(2, `<controlfield tag="${tag}">${escapeXml(field.data)}</controlfield>`);
     } else {
-      const ind1 = field.indicator1 === ' ' ? ' ' : field.indicator1;
-      const ind2 = field.indicator2 === ' ' ? ' ' : field.indicator2;
-      lines.push(
-        `${INDENT}<datafield tag="${escapeXml(field.tag)}" ind1="${escapeXml(ind1)}" ind2="${escapeXml(ind2)}">`
-      );
+      const ind1 = escapeXml(field.indicator1);
+      const ind2 = escapeXml(field.indicator2);
+      push(2, `<datafield tag="${tag}" ind1="${ind1}" ind2="${ind2}">`);
       for (const sf of field.subfields) {
-        lines.push(
-          `${INDENT}${INDENT}<subfield code="${escapeXml(sf.code)}">${escapeXml(sf.value)}</subfield>`
-        );
+        push(3, `<subfield code="${escapeXml(sf.code)}">${escapeXml(sf.value)}</subfield>`);
       }
-      lines.push(`${INDENT}</datafield>`);
+      push(2, '</datafield>');
     }
   }
 
-  lines.push('</record>');
-  return lines.join('\n');
+  push(1, '</record>');
+  return lines;
 }
 
 /**
  * Serialize one or more MarcRecords into a MARCXML `<collection>` document.
+ *
+ * The text is always Unicode, so leader position 9 is written as `a` for records
+ * that were read from MARC-8.
  */
 export function serializeMarcXml(records: MarcRecord[]): string {
-  const parts: string[] = [XML_HEADER, `<collection ${COLLECTION_NS}>`];
-
-  for (const record of records) {
-    // Indent each record element by one level inside <collection>
-    const recordXml = serializeMarcXmlRecord(record)
-      .split('\n')
-      .map((line) => INDENT + line)
-      .join('\n');
-    parts.push(recordXml);
-  }
-
-  parts.push('</collection>');
-  return parts.join('\n');
+  return [
+    XML_HEADER,
+    `<collection ${COLLECTION_NS}>`,
+    ...records.flatMap(recordLines),
+    '</collection>',
+  ].join('\n');
 }

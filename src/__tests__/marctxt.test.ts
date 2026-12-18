@@ -262,3 +262,71 @@ describe('marctxt value escapes', () => {
     expect(parsed.fields[0]).toEqual({ tag: '008', data: 'first second' });
   });
 });
+
+describe('LC MARCMaker input rules', () => {
+  const LDR = '=LDR  00000nam a2200000 a 4500';
+
+  it('reads a backslash as a blank in the leader, control fields and data fields', () => {
+    const [record] = parseMarcTxt(
+      [
+        '=000  00000nam\\\\22000004a\\4500',
+        '=008  850423s1962\\\\\\\\nyu',
+        '=500  \\\\$aTwo\\\\blanks',
+      ].join('\n')
+    );
+    expect(record!.leader).toBe('00000nam  22000004a 4500');
+    expect(record!.fields).toEqual([
+      { tag: '008', data: '850423s1962    nyu' },
+      {
+        tag: '500',
+        indicator1: ' ',
+        indicator2: ' ',
+        subfields: [{ code: 'a', value: 'Two  blanks' }],
+      },
+    ]);
+  });
+
+  it('joins the lines of a wrapped field, adding no space of its own', () => {
+    const [record] = parseMarcTxt(
+      [
+        LDR,
+        '=001  12',
+        '345',
+        '=520  \\\\$aA long',
+        ' sum',
+        'mary.$bMore.',
+        '=650  \\0$aCats',
+      ].join('\r\n')
+    );
+    expect(record!.fields).toEqual([
+      { tag: '001', data: '12345' },
+      {
+        tag: '520',
+        indicator1: ' ',
+        indicator2: ' ',
+        subfields: [
+          { code: 'a', value: 'A long summary.' },
+          { code: 'b', value: 'More.' },
+        ],
+      },
+      { tag: '650', indicator1: ' ', indicator2: '0', subfields: [{ code: 'a', value: 'Cats' }] },
+    ]);
+  });
+
+  it('ignores text before the first field of a record', () => {
+    const [record] = parseMarcTxt(['exported file', LDR, '=001  1'].join('\n'));
+    expect(record).toEqual({
+      leader: '00000nam a2200000 a 4500',
+      fields: [{ tag: '001', data: '1' }],
+    });
+  });
+
+  it('ignores a byte order mark at the start of the text', () => {
+    const [record] = parseMarcTxt('\ufeff' + SAMPLE_TXT);
+    expect(record).toEqual(SAMPLE_RECORD);
+  });
+
+  it('reads old Macintosh line endings', () => {
+    expect(parseMarcTxt(SAMPLE_TXT.replace(/\n/g, '\r'))).toEqual([SAMPLE_RECORD]);
+  });
+});

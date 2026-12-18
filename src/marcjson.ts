@@ -17,8 +17,9 @@
  * }
  */
 
-import type { MarcRecord, ControlField, DataField, Subfield } from './types';
-import { isControlField, isDataField } from './types';
+import type { MarcRecord, ControlField, DataField, Subfield } from './types.js';
+import { isControlField, isDataField } from './types.js';
+import { unicodeLeader } from './leader.js';
 
 // ─── Raw JSON shape types ─────────────────────────────────────────────────────
 
@@ -126,7 +127,7 @@ function parseMarcJsonObject(obj: MarcJsonObject): MarcRecord {
  */
 export function parseMarcJson(json: string | MarcJsonObject | MarcJsonObject[]): MarcRecord[] {
   if (typeof json === 'string') {
-    const parsed: unknown = JSON.parse(json);
+    const parsed: unknown = JSON.parse(json.replace(/^\ufeff/, '')); // byte order mark
     if (Array.isArray(parsed)) {
       return (parsed as MarcJsonObject[]).map(parseMarcJsonObject);
     }
@@ -161,11 +162,14 @@ function serializeMarcJsonObject(record: MarcRecord): MarcJsonObject {
     throw new Error('Unknown field type');
   });
 
-  return { leader: record.leader, fields };
+  return { leader: unicodeLeader(record.leader), fields };
 }
 
 /**
  * Serialize an array of MarcRecords to MARC-in-JSON plain objects.
+ *
+ * The text is always Unicode, so leader position 9 is written as `a` for records
+ * that were read from MARC-8.
  */
 export function serializeMarcJson(records: MarcRecord[]): MarcJsonObject[] {
   return records.map(serializeMarcJsonObject);

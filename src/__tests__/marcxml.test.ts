@@ -731,3 +731,62 @@ describe('parseMarcXmlWithWarnings', () => {
     expect(batch.results).toHaveLength(0);
   });
 });
+
+describe('leader positions', () => {
+  it('keeps a leader that starts and ends with blanks exactly as written', () => {
+    const leader = '     nam a22     2a     ';
+    const [record] = parseMarcXml(`<record><leader>${leader}</leader></record>`, { strict: true });
+    expect(record!.leader).toBe(leader);
+  });
+
+  it('still removes the whitespace around a leader on its own line', () => {
+    const [record] = parseMarcXml(
+      '<record>\n  <leader>\n    00000nam a2200000 a 4500\n  </leader>\n</record>',
+      { strict: true }
+    );
+    expect(record!.leader).toBe('00000nam a2200000 a 4500');
+  });
+
+  it('does not mistake surrounding line breaks for leader positions', () => {
+    // 22 characters plus 2 line breaks is 24, but the line breaks aren't data.
+    const { results } = parseMarcXmlWithWarnings(
+      '<record><leader>\n00000nam a2200000 a 45\n</leader></record>'
+    );
+    expect(results[0]!.record!.leader).toBe('00000nam a2200000 a 45');
+    expect(results[0]!.warnings).toHaveLength(1);
+  });
+
+  it('marks a record read from MARC-8 as Unicode, which is what XML text is', () => {
+    const xml = serializeMarcXml([{ leader: '00048nam  2200037 a 4500', fields: [] }]);
+    expect(xml).toContain('<leader>00048nam a2200037 a 4500</leader>');
+  });
+});
+
+describe('line breaks inside values', () => {
+  it('does not change them when indenting', () => {
+    const record: MarcRecord = {
+      leader: '00000nam a2200000 a 4500',
+      fields: [
+        { tag: '008', data: 'one\ntwo' },
+        {
+          tag: '520',
+          indicator1: ' ',
+          indicator2: ' ',
+          subfields: [{ code: 'a', value: 'first\r\nsecond\n  third' }],
+        },
+      ],
+    };
+    expect(parseMarcXml(serializeMarcXml([record]))).toEqual([record]);
+  });
+
+  it('keeps the same layout', () => {
+    expect(serializeMarcXml([SAMPLE_RECORD]).split('\n').slice(3, 9)).toEqual([
+      '  <record xmlns="http://www.loc.gov/MARC21/slim">',
+      '    <leader>00706cam a2200217 a 4500</leader>',
+      '    <controlfield tag="001">5490</controlfield>',
+      '    <controlfield tag="003">OCoLC</controlfield>',
+      '    <datafield tag="245" ind1="1" ind2="4">',
+      '      <subfield code="a">The Hobbit /</subfield>',
+    ]);
+  });
+});

@@ -211,3 +211,15 @@ describe('serializeMarcJsonString', () => {
     expect((records[1]!.fields[0] as { data: string }).data).toBe('second');
   });
 });
+
+describe('encoding', () => {
+  it('ignores a byte order mark at the start of the text', () => {
+    expect(parseMarcJson('\ufeff' + JSON.stringify(SAMPLE_JSON))).toHaveLength(1);
+  });
+
+  it('marks a record read from MARC-8 as Unicode, which is what JSON text is', () => {
+    const record: MarcRecord = { leader: '00048nam  2200037 a 4500', fields: [] };
+    expect(serializeMarcJson([record])[0]!.leader).toBe('00048nam a2200037 a 4500');
+    expect(record.leader).toBe('00048nam  2200037 a 4500');
+  });
+});

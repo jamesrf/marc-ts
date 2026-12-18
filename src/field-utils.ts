@@ -3,7 +3,7 @@
  * Provides simple getter functions for accessing MARC record data.
  */
 
-import type { MarcRecord, ControlField, DataField } from './types';
+import type { MarcRecord, ControlField, DataField } from './types.js';
 
 /**
  * Get the first field with the specified tag.

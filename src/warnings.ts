@@ -3,7 +3,7 @@
  * Re-exports types and provides utility functions.
  */
 
-import type { MarcWarning, MarcWarningType } from './types';
+import type { MarcWarning, MarcWarningType } from './types.js';
 
 /**
  * Create a warning object.

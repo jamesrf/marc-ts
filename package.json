@@ -8,24 +8,24 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
-      "require": "./dist/index.cjs",
-      "types": "./dist/index.d.ts"
+      "require": "./dist/index.cjs"
     },
     "./xml": {
+      "types": "./dist/marcxml.d.ts",
       "import": "./dist/marcxml.js",
-      "require": "./dist/marcxml.cjs",
-      "types": "./dist/marcxml.d.ts"
+      "require": "./dist/marcxml.cjs"
     },
     "./json": {
+      "types": "./dist/marcjson.d.ts",
       "import": "./dist/marcjson.js",
-      "require": "./dist/marcjson.cjs",
-      "types": "./dist/marcjson.d.ts"
+      "require": "./dist/marcjson.cjs"
     },
     "./txt": {
+      "types": "./dist/marctxt.d.ts",
       "import": "./dist/marctxt.js",
-      "require": "./dist/marctxt.cjs",
-      "types": "./dist/marctxt.d.ts"
+      "require": "./dist/marctxt.cjs"
     }
   },
   "files": [
@@ -39,12 +39,12 @@
     "test": "vitest",
     "test:coverage": "vitest --coverage",
     "test:ui": "vitest --ui",
-    "type-check": "tsc --noEmit",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.examples.json",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
     "format": "prettier --write \"src/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\"",
-    "prepublishOnly": "npm run type-check && npm run lint && npm test && npm run build"
+    "prepublishOnly": "npm run type-check && npm run lint && npm test -- --run && npm run build"
   },
   "keywords": [
     "marc",

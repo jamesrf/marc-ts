@@ -11,7 +11,7 @@
  * not decoded: each character becomes U+FFFD.
  */
 
-import type { CharacterTable } from './marc8-tables';
+import type { CharacterTable } from './marc8-tables.js';
 import {
   ANSEL,
   ARABIC,
@@ -24,7 +24,7 @@ import {
   HEBREW,
   SUBSCRIPTS,
   SUPERSCRIPTS,
-} from './marc8-tables';
+} from './marc8-tables.js';
 
 const ESCAPE = 0x1b;
 const SPACE = 0x20;
@@ -252,12 +252,29 @@ export interface Marc8EncodeResult {
 }
 
 /**
+ * Split text into letters and marks the way MARC-8 does. That is Unicode's
+ * decomposed form (NFD), with two differences:
+ *
+ * - Vietnamese O and U with horn are single letters in MARC-8.
+ * - A ligature or double tilde over two letters is one mark between them in Unicode
+ *   (U+0361, U+0360) but two halves in MARC-8, one before each letter.
+ */
+function decomposeForMarc8(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[OoUu]\u031b/g, (letter) => letter.normalize('NFC'))
+    .replace(/([\u0360\u0361])([^\u0300-\u036f\ufe20-\ufe2f])/gu, (_, mark, next) =>
+      mark === '\u0361' ? `\ufe20${next}\ufe21` : `\ufe22${next}\ufe23`
+    );
+}
+
+/**
  * Like {@link unicodeToMarc8} but also reports how many characters were
  * substituted because they have no MARC-8 equivalent. A non-zero `lossyCount`
  * means the round-trip was destructive.
  */
 export function unicodeToMarc8WithStats(text: string): Marc8EncodeResult {
-  const decomposed = text.normalize('NFD');
+  const decomposed = decomposeForMarc8(text);
   const bytes: number[] = [];
   let lossyCount = 0;
   let i = 0;

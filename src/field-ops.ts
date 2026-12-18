@@ -3,7 +3,7 @@
  * All operations return new records/fields, never mutating the originals.
  */
 
-import type { MarcRecord, ControlField, DataField } from './types';
+import type { MarcRecord, ControlField, DataField } from './types.js';
 
 /**
  * Append a field to the end of a record.
@@ -107,8 +107,8 @@ export function insertFieldAfter(
 }
 
 /**
- * Insert a field in MARC block order.
- * Maintains proper MARC21 field ordering: LDR → 00X → 0XX → 1XX → ... → 9XX
+ * Insert a field in tag order: before the first field with a higher tag, and so
+ * after any fields with the same tag. The existing fields are not reordered.
  *
  * @param record - The MARC record
  * @param field - The field to insert
@@ -123,32 +123,22 @@ export function insertFieldAfter(
  *   subfields: [{ code: 'a', value: 'Subject' }],
  * };
  * const updated = insertGroupedField(record, field650);
- * // Field is inserted after other 6XX fields but before 7XX fields
+ * // Inserted after the last 650, and before a 651 or 700
  * ```
  */
 export function insertGroupedField(
   record: MarcRecord,
   field: ControlField | DataField
 ): MarcRecord {
-  // MARC fields are ordered by numeric tag: LDR → 001 → 010 → 100 → 245 → 999.
-  // Compare tags numerically — a coarse first-digit-block grouping conflates
-  // 010 with 100 and silently misorders inserted control fields.
-  const targetTag = parseInt(field.tag, 10);
+  // Tags have a fixed width, so comparing them as text orders numeric tags by number
+  // and puts 59A after 599. Tags that start with a letter, like FMT, have no place in
+  // that order: a new one goes to the end, and existing ones are passed over.
+  const startsWithDigit = (tag: string) => /^[0-9]/.test(tag);
 
-  // Find insertion point: before the first existing field whose numeric tag
-  // is strictly greater than the new field's.
   let insertIndex = record.fields.length;
-  for (let i = 0; i < record.fields.length; i++) {
-    const currentField = record.fields[i];
-    if (!currentField) continue;
-
-    const currentTag = parseInt(currentField.tag, 10);
-    // NaN compares false to everything, so non-numeric tags sort to the end —
-    // matching today's behavior for tags like 'XX1'.
-    if (currentTag > targetTag) {
-      insertIndex = i;
-      break;
-    }
+  if (startsWithDigit(field.tag)) {
+    const next = record.fields.findIndex((f) => startsWithDigit(f.tag) && f.tag > field.tag);
+    if (next !== -1) insertIndex = next;
   }
 
   const newFields = Array.from(record.fields);

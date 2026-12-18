@@ -8,8 +8,9 @@
  *   =245  14$aThe Hobbit /$cJ.R.R. Tolkien.
  *   =650  \1$aHobbits (Fictitious characters)$vFiction.
  *
- * Blank indicators are represented as `\`. Records are separated by blank lines.
- * Subfield delimiter is `$` followed by a single character code.
+ * A `\` stands for a blank anywhere in a field; blank indicators are written that way.
+ * Records are separated by blank lines. A line that doesn't start with `=` continues
+ * the field above it. Subfield delimiter is `$` followed by a single character code.
  *
  * Curly-brace escape sequences (per LC MARCMaker spec):
  *   `{`  → `{lcub}`   (left curly brace; reserved by the format)
@@ -19,17 +20,13 @@
  *
  */
 
-import type { MarcRecord, ControlField, DataField, Subfield } from './types';
-import { isControlField } from './types';
+import type { MarcRecord, ControlField, DataField, Subfield } from './types.js';
+import { isControlField } from './types.js';
 
 // ─── Indicator encoding ───────────────────────────────────────────────────────
 
 function encodeIndicator(ind: string): string {
   return ind === ' ' ? '\\' : ind;
-}
-
-function decodeIndicator(ch: string): string {
-  return ch === '\\' ? ' ' : ch;
 }
 
 // ─── Value escape (see file header) ───────────────────────────────────────────
@@ -75,18 +72,32 @@ function parseSubfields(str: string): Subfield[] {
 // ─── Record block parser ──────────────────────────────────────────────────────
 
 /**
+ * Join the lines of wrapped fields, so that each entry holds one whole field.
+ * Nothing is added where lines meet: the LC rules put any space between words at
+ * the start of the next line. Text before the first field is left out.
+ */
+function joinWrappedLines(lines: string[]): string[] {
+  const joined: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith('=')) joined.push(line);
+    else if (joined.length > 0) joined[joined.length - 1] += line;
+  }
+  return joined;
+}
+
+/**
  * Parse a block of non-empty marctxt lines into a MarcRecord.
- * Each line has the form `=TAG  content`.
+ * Each field has the form `=TAG  content`.
  */
 function parseRecordLines(lines: string[]): MarcRecord {
   let leader = '';
   const fields: (ControlField | DataField)[] = [];
 
-  for (const line of lines) {
-    if (!line.startsWith('=')) continue;
+  for (const line of joinWrappedLines(lines)) {
     const tag = line.slice(1, 4);
-    // positions 4-5 are the two separator spaces; content starts at 6
-    const content = line.slice(6);
+    // positions 4-5 are the two separator spaces; content starts at 6.
+    // A real backslash is written {bsol}, which is decoded later.
+    const content = line.slice(6).replace(/\\/g, ' ');
 
     if (tag === 'LDR' || tag === '000') {
       leader = content;
@@ -100,8 +111,8 @@ function parseRecordLines(lines: string[]): MarcRecord {
     }
 
     // Data field: first two chars are indicators, rest are subfields
-    const indicator1 = decodeIndicator(content[0] ?? '\\');
-    const indicator2 = decodeIndicator(content[1] ?? '\\');
+    const indicator1 = content[0] ?? ' ';
+    const indicator2 = content[1] ?? ' ';
     const subfields = parseSubfields(content.slice(2));
     fields.push({ tag, indicator1, indicator2, subfields });
   }
@@ -116,7 +127,9 @@ function parseRecordLines(lines: string[]): MarcRecord {
  * Returns all records found.
  */
 export function parseMarcTxt(text: string): MarcRecord[] {
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const lines = text
+    .replace(/^\ufeff/, '') // byte order mark
+    .split(/\r\n|\n|\r/);
   const records: MarcRecord[] = [];
   let buffer: string[] = [];
 

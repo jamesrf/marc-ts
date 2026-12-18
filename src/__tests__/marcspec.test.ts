@@ -567,3 +567,59 @@ describe('MARCspec Querying', () => {
     });
   });
 });
+
+describe('ranges that use "#"', () => {
+  const subject = (value: string) => ({
+    tag: '650',
+    indicator1: ' ',
+    indicator2: '0',
+    subfields: [{ code: 'a', value }],
+  });
+  const record: MarcRecord = {
+    leader: '00000nam a2200000 a 4500',
+    fields: [
+      { tag: '001', data: 'x' },
+      { tag: '245', indicator1: '1', indicator2: '0', subfields: [{ code: 'a', value: 'Title' }] },
+      subject('Cats'),
+      subject('Dogs'),
+      subject('Fish'),
+    ],
+  };
+
+  it.each([
+    ['245$a/#-1', ['le']],
+    ['245$a/#-0', ['e']],
+    ['245$a/#-9', ['Title']],
+    ['245$a/#', ['e']],
+    ['245$a/2-#', ['tle']],
+    ['245$a/5-#', ['']],
+    ['245$a/7-#', ['']],
+    ['650[#-1]$a', ['Dogs', 'Fish']],
+    ['650[1-#]$a', ['Dogs', 'Fish']],
+    ['650[3-#]$a', []],
+    ['650[9-#]$a', []],
+    ['999[#]$a', []],
+    ['999[#-1]$a', []],
+  ])('%s gives %j', (spec, expected) => {
+    expect(getValuesBySpec(record, spec)).toEqual(expected);
+  });
+
+  it('numbers occurrences among the fields with the same tag', () => {
+    const occurrences = (spec: string) =>
+      getBySpec(record, spec).map(({ tag, occurrence }) => [tag, occurrence]);
+
+    expect(occurrences('650$a')).toEqual([
+      ['650', 0],
+      ['650', 1],
+      ['650', 2],
+    ]);
+    expect(occurrences('650[#]$a')).toEqual([['650', 2]]);
+    expect(occurrences('650[1]^2')).toEqual([['650', 1]]);
+    expect(occurrences('...$a')).toEqual([
+      ['245', 0],
+      ['650', 0],
+      ['650', 1],
+      ['650', 2],
+    ]);
+  });
+});

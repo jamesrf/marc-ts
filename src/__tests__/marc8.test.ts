@@ -648,3 +648,43 @@ describe('decoding loss warnings', () => {
     }
   });
 });
+
+describe('letters and marks that MARC-8 splits up differently from Unicode', () => {
+  const bytesOf = (text: string) => {
+    const { bytes, lossyCount } = unicodeToMarc8WithStats(text);
+    return { bytes: [...bytes], lossyCount };
+  };
+
+  it.each([
+    ['Ơ', [0xac]],
+    ['Ư', [0xad]],
+    ['ơ', [0xbc]],
+    ['ư', [0xbd]],
+    ['ứ', [0xe2, 0xbd]], // acute, then the letter with its horn
+    ['ợ', [0xf2, 0xbc]],
+    ['O\u031b', [0xac]], // the same letter, already decomposed
+  ])('writes %s as one ANSEL letter', (text, bytes) => {
+    expect(bytesOf(text)).toEqual({ bytes, lossyCount: 0 });
+  });
+
+  it('round-trips Vietnamese text', () => {
+    const text = 'Người Việt Nam ở nước ngoài, Đường Lâm, Ứng xử, Ước mơ';
+    const { bytes, lossyCount } = unicodeToMarc8WithStats(text);
+    expect(lossyCount).toBe(0);
+    expect(marc8ToUnicode(bytes).normalize('NFC')).toBe(text);
+  });
+
+  it.each([
+    ['a ligature', 'i\u0361a', [0xeb, 0x69, 0xec, 0x61]],
+    ['a double tilde', 'n\u0360g', [0xfa, 0x6e, 0xfb, 0x67]],
+    ['the two halves', 'i\ufe20a\ufe21', [0xeb, 0x69, 0xec, 0x61]],
+    ['two ligatures in a row', 't\u0361s\u0361a', [0xeb, 0x74, 0xec, 0xeb, 0x73, 0xec, 0x61]],
+    ['a ligature over accented letters', 'é\u0361á', [0xe2, 0xeb, 0x65, 0xec, 0xe2, 0x61]],
+  ])('writes %s as a left and a right half', (_name, text, bytes) => {
+    expect(bytesOf(text)).toEqual({ bytes, lossyCount: 0 });
+  });
+
+  it('still counts a ligature with no second letter as lost', () => {
+    expect(bytesOf('i\u0361').lossyCount).toBe(1);
+  });
+});

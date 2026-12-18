@@ -10,10 +10,10 @@ import type {
   MarcWarning,
   SerializeRecordResult,
   SerializeBatchResult,
-} from './types';
-import { isControlField } from './types';
-import { unicodeToMarc8WithStats } from './marc8';
-import { createWarning } from './warnings';
+} from './types.js';
+import { isControlField } from './types.js';
+import { unicodeToMarc8WithStats } from './marc8.js';
+import { createWarning } from './warnings.js';
 
 /**
  * Options for serializing MARC records.
@@ -45,6 +45,7 @@ const LEADER_LENGTH = 24;
 const TAG_LENGTH = 3;
 const FIELD_LENGTH_SIZE = 4;
 const STARTING_POSITION_SIZE = 5;
+const MAX_FIELD_LENGTH = 9999; // the largest length four digits can hold
 
 function serializeMarcRecord(record: MarcRecord, options: SerializeOptions = {}): Uint8Array {
   return serializeMarcRecordWithWarnings(record, options).bytes;
@@ -86,6 +87,11 @@ function serializeMarcRecordWithWarnings(
   for (const field of record.fields) {
     const fieldData = serializeField(field, (s) => encodeText(s, field.tag));
     const fieldLength = fieldData.length + 1; // +1 for field terminator
+    if (fieldLength > MAX_FIELD_LENGTH) {
+      throw new Error(
+        `Field ${field.tag} is ${fieldLength} bytes long; the maximum is ${MAX_FIELD_LENGTH}`
+      );
+    }
 
     // Directory entry: tag (3) + length (4) + position (5) = 12 bytes
     const entry =
@@ -138,10 +144,35 @@ function isAsciiPrintable(s: string): boolean {
 }
 
 /**
+ * True if every character takes one byte and none of them ends a record or the
+ * directory, so text placed in the leader or directory stays in position.
+ */
+function isFixedWidth(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c > 0x7f || c === RECORD_TERMINATOR || c === FIELD_TERMINATOR) return false;
+  }
+  return true;
+}
+
+/** Throw if a value contains a separator that would cut the record or field short. */
+function rejectSeparator(value: string, separator: number, where: string): void {
+  if (value.includes(String.fromCharCode(separator))) {
+    throw new Error(
+      `${where} contains the separator 0x${separator.toString(16).toUpperCase()}, ` +
+        `which would corrupt the record`
+    );
+  }
+}
+
+/**
  * Validate a record at the serializer boundary. Throws on any input that would
  * produce silently-corrupted bytes (e.g. an empty subfield code that would
  * serialize to a 0x00 byte and round-trip back as a space, or a non-ASCII
  * character whose code point > 0xFF would be truncated when stored in a Uint8Array).
+ *
+ * 0x1E in a value, and 0x1F in a control field, are allowed: fields are read by
+ * their length, so both read back correctly.
  */
 function validateRecord(record: MarcRecord): void {
   for (const field of record.fields) {
@@ -150,8 +181,14 @@ function validateRecord(record: MarcRecord): void {
         `MARC field tag must be exactly 3 characters; got ${JSON.stringify(field.tag)}`
       );
     }
+    if (!isFixedWidth(field.tag)) {
+      throw new Error(
+        `MARC field tag must be ASCII, with no separators; got ${JSON.stringify(field.tag)}`
+      );
+    }
 
     if (isControlField(field)) {
+      rejectSeparator(field.data, RECORD_TERMINATOR, `Field ${field.tag}`);
       continue;
     }
 
@@ -186,6 +223,8 @@ function validateRecord(record: MarcRecord): void {
           `Field ${field.tag} subfield code must be an ASCII printable character (U+0020–U+007E); got ${JSON.stringify(sf.code)}`
         );
       }
+      rejectSeparator(sf.value, RECORD_TERMINATOR, `Field ${field.tag} $${sf.code}`);
+      rejectSeparator(sf.value, SUBFIELD_DELIMITER, `Field ${field.tag} $${sf.code}`);
     }
   }
 }
@@ -226,7 +265,9 @@ function serializeField(
 }
 
 /**
- * Build a leader string with updated record length and base address.
+ * Build a leader string with updated record length and base address. Also sets the
+ * positions that describe how this serializer writes a record, which are the same
+ * for every MARC21 record: '22' at 10-11 and '4500' at 20-23.
  *
  * @param originalLeader - The original leader (24 characters)
  * @param recordLength - The calculated total record length
@@ -258,6 +299,13 @@ function buildLeader(
 
   // Update leader byte 9 (character encoding scheme): ' ' = MARC8, 'a' = UTF-8
   leader = leader.substring(0, 9) + (useMarc8 ? ' ' : 'a') + leader.substring(10);
+
+  // Indicator count and subfield code length (10-11), and the entry map (20-23)
+  leader = leader.substring(0, 10) + '22' + leader.substring(12, 20) + '4500';
+
+  if (!isFixedWidth(leader)) {
+    throw new Error(`Leader must be ASCII, with no separators; got ${JSON.stringify(leader)}`);
+  }
 
   return leader;
 }

@@ -235,3 +235,33 @@ describe('Clone and Equality', () => {
     });
   });
 });
+
+describe('recordsEqual() ignoring field order, with repeated tags', () => {
+  const subject = (value: string): DataField => ({
+    tag: '650',
+    indicator1: ' ',
+    indicator2: '0',
+    subfields: [{ code: 'a', value }],
+  });
+  const record = (...fields: MarcRecord['fields'][number][]): MarcRecord => ({
+    leader: '00000nam a2200000 a 4500',
+    fields,
+  });
+  const [cats, dogs] = [subject('Cats'), subject('Dogs')];
+
+  it('matches repeated fields in any order', () => {
+    expect(recordsEqual(record(cats, dogs), record(dogs, cats), true)).toBe(true);
+    expect(recordsEqual(record(cats, dogs), record(dogs, cats))).toBe(false);
+  });
+
+  it('counts duplicates', () => {
+    expect(recordsEqual(record(cats, cats, dogs), record(cats, dogs, dogs), true)).toBe(false);
+  });
+
+  it('keeps subfield order and field type significant', () => {
+    const ab = { ...cats, subfields: [...cats.subfields, { code: 'x', value: 'History' }] };
+    const ba = { ...cats, subfields: [...ab.subfields].reverse() };
+    expect(recordsEqual(record(ab), record(ba), true)).toBe(false);
+    expect(recordsEqual(record({ tag: '650', data: 'Cats' }), record(cats), true)).toBe(false);
+  });
+});

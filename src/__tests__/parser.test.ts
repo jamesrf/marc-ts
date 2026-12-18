@@ -842,3 +842,151 @@ describe('parseMarcBinaryWithWarnings', () => {
     expect(batch.results[0]!.record).not.toBeNull();
   });
 });
+
+// Bytes are written out by hand here, so these inputs don't depend on what
+// serializeMarcBinary accepts or corrects.
+function rawRecord(
+  fields: readonly (readonly [tag: string, body: string])[],
+  options: { leader?: string; length?: string } = {}
+): string {
+  let directory = '';
+  let data = '';
+  for (const [tag, body] of fields) {
+    const field = `${body}\x1e`;
+    directory += tag + String(field.length).padStart(4, '0') + String(data.length).padStart(5, '0');
+    data += field;
+  }
+  const base = 24 + directory.length + 1;
+  const length = options.length ?? String(base + data.length + 1).padStart(5, '0');
+  const template = options.leader ?? '00000nam a2200000 a 4500';
+  const leader =
+    length + template.slice(5, 12) + String(base).padStart(5, '0') + template.slice(17);
+  return `${leader}${directory}\x1e${data}\x1d`;
+}
+
+function latin1(text: string): Uint8Array {
+  return Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+}
+
+const TITLE = [
+  ['001', 'x'],
+  ['245', '10\x1faTitle'],
+] as const;
+
+describe('bytes between records', () => {
+  it.each([
+    ['newline', '\n'],
+    ['CR LF', '\r\n'],
+    ['blank line', '\r\n\r\n'],
+    ['tab', '\t'],
+    ['NUL', '\x00'],
+    ['DOS end-of-file mark', '\x1a'],
+    ['space', ' '],
+    ['a mixture', '\r\n \x1a\x00'],
+  ])('reads every record of a file separated by %s', (_name, separator) => {
+    const file = latin1([1, 2, 3].map(() => rawRecord(TITLE) + separator).join(''));
+
+    expect(parseMarcBinary(file, { strict: true })).toHaveLength(3);
+
+    const { results } = parseMarcBinaryWithWarnings(file);
+    expect(results).toHaveLength(3);
+    expect(results.flatMap((r) => r.warnings)).toEqual([]);
+  });
+
+  it('returns nothing for a file holding only whitespace', () => {
+    expect(parseMarcBinaryWithWarnings(latin1('\r\n \x1a')).results).toEqual([]);
+  });
+
+  it('keeps the blanks of a leader whose length was left empty', () => {
+    const file = latin1(
+      rawRecord(TITLE) + '\r\n' + rawRecord(TITLE, { length: '     ' }) + rawRecord(TITLE)
+    );
+    const records = parseMarcBinary(file);
+
+    expect(records).toHaveLength(3);
+    expect(records[1]!.leader.slice(0, 10)).toBe('     nam a');
+    expect(records[1]!.fields).toEqual(records[0]!.fields);
+  });
+
+  it('ignores a byte order mark at the start of the file', () => {
+    const file = latin1('\xef\xbb\xbf' + rawRecord(TITLE));
+    const records = parseMarcBinary(file, { strict: true });
+
+    expect(records).toHaveLength(1);
+    expect(records[0]!.fields).toHaveLength(2);
+  });
+});
+
+describe('a leader length shorter than the record', () => {
+  const fields = [...TITLE, ['650', ' 0\x1faCats'], ['650', ' 0\x1faDogs']] as const;
+
+  it('keeps every field and warns', () => {
+    const tooShort = String(rawRecord(fields).length - 12).padStart(5, '0');
+    const { results } = parseMarcBinaryWithWarnings(
+      latin1(rawRecord(fields, { length: tooShort }))
+    );
+
+    expect(results[0]!.record!.fields).toHaveLength(4);
+    expect(results[0]!.warnings).toHaveLength(1);
+    expect(results[0]!.warnings[0]!.message).toContain('longer than the record length');
+  });
+
+  it('keeps every field of a record over 99,999 bytes whose length is capped at 99999', () => {
+    const big = [
+      ...Array.from({ length: 10 }, () => ['500', `  \x1fa${'x'.repeat(9985)}`] as const),
+      ['650', ' 0\x1faCats'],
+      ['650', ' 0\x1faDogs'],
+    ] as const;
+    const file = rawRecord(big, { length: '99999' });
+    expect(file.length).toBeGreaterThan(99_999);
+
+    expect(parseMarcBinary(latin1(file))[0]!.fields).toHaveLength(12);
+  });
+});
+
+describe('damaged indicators and subfields', () => {
+  function parse245(body: string) {
+    const { results } = parseMarcBinaryWithWarnings(latin1(rawRecord([['245', body]])));
+    return { field: results[0]!.record!.fields[0] as DataField, warnings: results[0]!.warnings };
+  }
+
+  it.each([
+    ['one indicator', '1\x1faTitle\x1fcAuthor', '1', '31'],
+    ['no indicators', '\x1faTitle\x1fcAuthor', ' ', 'none'],
+    ['three indicators', '10x\x1faTitle\x1fcAuthor', ' ', '31 30 78'],
+  ])('keeps the text of a field with %s', (_name, body, indicator1, found) => {
+    const { field, warnings } = parse245(body);
+
+    expect(field).toEqual({
+      tag: '245',
+      indicator1,
+      indicator2: ' ',
+      subfields: [
+        { code: 'a', value: 'Title' },
+        { code: 'c', value: 'Author' },
+      ],
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ type: 'invalid_field', tag: '245' });
+    expect(warnings[0]!.message).toContain(found);
+  });
+
+  it('throws in strict mode when the indicators are damaged', () => {
+    const file = latin1(rawRecord([['245', '1\x1faTitle']]));
+    expect(() => parseMarcBinary(file, { strict: true })).toThrow('1 indicator(s), expected 2');
+  });
+
+  it('skips a doubled delimiter, with a warning that never throws', () => {
+    const { field, warnings } = parse245('10\x1f\x1faTitle\x1f\x1f\x1fcAuthor');
+
+    expect(field.subfields).toEqual([
+      { code: 'a', value: 'Title' },
+      { code: 'c', value: 'Author' },
+    ]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ type: 'invalid_field', tag: '245' });
+
+    const file = latin1(rawRecord([['245', '10\x1f\x1faTitle']]));
+    expect(parseMarcBinary(file, { strict: true })).toHaveLength(1);
+  });
+});

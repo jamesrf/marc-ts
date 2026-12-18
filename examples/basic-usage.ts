@@ -2,11 +2,14 @@
  * Basic Usage Examples for marc-ts
  *
  * This file demonstrates common usage patterns for the marc-ts library.
+ *
+ * Run it with `npm run build && node examples/basic-usage.ts`.
  */
 
 import {
-  parseMarcRecord,
-  serializeMarcRecord,
+  parseMarcBinary,
+  parseMarcBinaryWithWarnings,
+  serializeMarcBinary,
   title,
   author,
   isbn,
@@ -20,11 +23,11 @@ import {
   getFieldsByPattern,
   cloneRecord,
   recordsEqual,
-} from '../src/index';
-import type { MarcRecord, DataField } from '../src/types';
-import { isDataField } from '../src/types';
-import { parseMarcXml, parseMarcXmlRecord, serializeMarcXml, serializeMarcXmlRecord } from '../src/marcxml';
-import { parseMarcJson, serializeMarcJson, serializeMarcJsonString } from '../src/marcjson';
+  isDataField,
+} from 'marc-ts';
+import type { MarcRecord, DataField } from 'marc-ts';
+import { parseMarcXml, serializeMarcXml } from 'marc-ts/xml';
+import { parseMarcJson, serializeMarcJson, serializeMarcJsonString } from 'marc-ts/json';
 
 // ============================================================================
 // Example 1: Creating and Serializing a MARC Record
@@ -57,9 +60,11 @@ function example1_createRecord(): void {
     ],
   };
 
-  const buffer = serializeMarcRecord(record);
-  const result = parseMarcRecord(buffer);
-  console.log(`  ${record.fields.length} fields → ${buffer.length} bytes → roundtrip ${result.record ? 'ok' : 'FAILED'} (${result.warnings.length} warnings)`);
+  // Every format reads and writes arrays of records
+  const buffer = serializeMarcBinary([record]);
+  for (const result of parseMarcBinaryWithWarnings(buffer).results) {
+    console.log(`  ${record.fields.length} fields → ${buffer.length} bytes → roundtrip ${result.record ? 'ok' : 'FAILED'} (${result.warnings.length} warnings)`);
+  }
 }
 
 // ============================================================================
@@ -234,15 +239,15 @@ function example7_marcXml(): void {
     ],
   };
 
-  // Single <record> element roundtrip
-  const recordXml = serializeMarcXmlRecord(record);
-  const parsedSingle = parseMarcXmlRecord(recordXml);
-  console.log(`  <record> ${recordXml.length} chars → roundtrip title="${title(parsedSingle)}"`);
+  // Written as a <collection>
+  const xml = serializeMarcXml([record]);
+  for (const parsed of parseMarcXml(xml)) {
+    console.log(`  <collection> ${xml.length} chars → roundtrip title="${title(parsed)}"  author="${author(parsed)}"`);
+  }
 
-  // Full <collection> roundtrip
-  const collectionXml = serializeMarcXml([record]);
-  const [parsedCollection] = parseMarcXml(collectionXml);
-  console.log(`  <collection> ${collectionXml.length} chars → roundtrip author="${author(parsedCollection)}"`);
+  // A bare <record> can be read too
+  const bare = '<record><leader>00000nam a2200000   4500</leader><controlfield tag="001">bare001</controlfield></record>';
+  console.log(`  bare <record> → ${parseMarcXml(bare).length} record`);
 }
 
 // ============================================================================
@@ -262,17 +267,20 @@ function example8_marcJson(): void {
     ],
   });
 
-  // Parse from string
-  const record = parseMarcJson(jsonString);
-  console.log(`  from string: title="${title(record)}"  author="${author(record)}"`);
+  // Parse from a string holding one record or an array of them
+  const records = parseMarcJson(jsonString);
+  for (const record of records) {
+    console.log(`  from string: title="${title(record)}"  author="${author(record)}"`);
+  }
 
-  // Serialize to object, then parse back
-  const obj = serializeMarcJson(record);
-  const recordFromObj = parseMarcJson(obj);
-  console.log(`  from object: leader="${obj.leader}"  fields=${obj.fields.length}  roundtrip title="${title(recordFromObj)}"`);
+  // Serialize to plain objects, then parse back
+  const objects = serializeMarcJson(records);
+  for (const record of parseMarcJson(objects)) {
+    console.log(`  from objects: leader="${record.leader}"  fields=${record.fields.length}  roundtrip title="${title(record)}"`);
+  }
 
-  // Serialize to JSON string
-  const roundtrip = serializeMarcJsonString(record);
+  // Serialize to a JSON string
+  const roundtrip = serializeMarcJsonString(records);
   console.log(`  JSON string: ${roundtrip.length} chars`);
 }
 
@@ -293,13 +301,16 @@ function example9_marc8(): void {
   };
 
   // MARC-8: leader byte 9 = ' '; ASCII + ANSEL Latin supported, others → '?'
-  const marc8Buffer = serializeMarcRecord(record, { encoding: 'marc8' });
-  const marc8Result = parseMarcRecord(marc8Buffer);
-  console.log(`  marc8: ${marc8Buffer.length} bytes  byte9='${String.fromCharCode(marc8Buffer[9])}'  decoded author="${marc8Result.record ? author(marc8Result.record) : 'FAILED'}"`);
+  const marc8Buffer = serializeMarcBinary([record], { encoding: 'marc8' });
+  for (const parsed of parseMarcBinary(marc8Buffer)) {
+    console.log(`  marc8: ${marc8Buffer.length} bytes  byte9='${parsed.leader[9]}'  decoded author="${author(parsed)}"`);
+  }
 
   // UTF-8: leader byte 9 = 'a'
-  const utf8Buffer = serializeMarcRecord(record, { encoding: 'utf8' });
-  console.log(`  utf8:  ${utf8Buffer.length} bytes  byte9='${String.fromCharCode(utf8Buffer[9])}'`);
+  const utf8Buffer = serializeMarcBinary([record], { encoding: 'utf8' });
+  for (const parsed of parseMarcBinary(utf8Buffer)) {
+    console.log(`  utf8:  ${utf8Buffer.length} bytes  byte9='${parsed.leader[9]}'`);
+  }
 }
 
 // ============================================================================
@@ -322,6 +333,4 @@ function main(): void {
   console.log('\ndone.');
 }
 
-if (require.main === module) {
-  main();
-}
+main();

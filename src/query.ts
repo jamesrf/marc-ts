@@ -3,7 +3,7 @@
  * Supports wildcard patterns for flexible field matching.
  */
 
-import type { MarcRecord, ControlField, DataField } from './types';
+import type { MarcRecord, ControlField, DataField } from './types.js';
 
 /**
  * Check if a MARC tag matches a wildcard pattern.

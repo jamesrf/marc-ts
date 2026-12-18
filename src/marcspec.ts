@@ -11,8 +11,8 @@
  * subspecs.
  */
 
-import type { ControlField, DataField, MarcRecord } from './types';
-import { isControlField, isDataField } from './types';
+import type { ControlField, DataField, MarcRecord } from './types.js';
+import { isControlField, isDataField } from './types.js';
 
 /** A resolved position or "last" (`#`) marker, prior to record-relative resolution. */
 type Position = number | '#';
@@ -78,7 +78,8 @@ export class MarcSpecParseError extends Error {
 
 export interface MarcSpecMatch {
   readonly tag: string;
-  readonly occurrence: number; // 0-based
+  /** 0-based position among the record's fields with this tag. */
+  readonly occurrence: number;
   readonly subfieldCode?: string;
   readonly value: string;
 }
@@ -420,26 +421,28 @@ function matchesTag(tag: string, pattern: string): boolean {
   return true;
 }
 
-function resolvePosition(position: Position, length: number): number {
-  return position === '#' ? length - 1 : position;
+/**
+ * Turn a 0-based range into the arguments of `slice()` for something of the given
+ * length. "#" is the last position, and a range that starts with it counts back from
+ * the end: "#-1" is the last two. A range that starts past the end is empty.
+ */
+function resolveRange({ start, end }: PositionRange, length: number): [number, number] {
+  if (start === '#') {
+    const back = end === '#' ? 0 : end;
+    return [Math.max(length - 1 - back, 0), length];
+  }
+  if (end === '#') return [start, length];
+  return [Math.min(start, end), Math.max(start, end) + 1];
 }
 
-/** Select items from an array by a 0-based index/range, honoring "#" as last. */
+/** Select items from an array by a 0-based index/range. */
 function selectByRange<T>(items: readonly T[], range: PositionRange | undefined): T[] {
-  if (range === undefined) return [...items];
-  const start = resolvePosition(range.start, items.length);
-  const end = resolvePosition(range.end, items.length);
-  const [lo, hi] = start <= end ? [start, end] : [end, start];
-  return items.slice(Math.max(lo, 0), hi + 1);
+  return range === undefined ? [...items] : items.slice(...resolveRange(range, items.length));
 }
 
-/** Slice a string by a 0-based character index/range, honoring "#" as last. */
+/** Slice a string by a 0-based character index/range. */
 function sliceByRange(value: string, range: PositionRange | undefined): string {
-  if (range === undefined) return value;
-  const start = resolvePosition(range.start, value.length);
-  const end = resolvePosition(range.end, value.length);
-  const [lo, hi] = start <= end ? [start, end] : [end, start];
-  return value.slice(Math.max(lo, 0), hi + 1);
+  return range === undefined ? value : value.slice(...resolveRange(range, value.length));
 }
 
 function resolveSubfieldCodes(ast: FieldSpecAst): readonly string[] | undefined {
@@ -464,7 +467,7 @@ function resolveSubfieldCodes(ast: FieldSpecAst): readonly string[] | undefined 
  * a record, for use both as the top-level `getBySpec` resolution and as a
  * subTerm operand inside a subspec comparison.
  *
- * `contextField`/`contextOccurrence` describe the field occurrence that the
+ * `contextField`/`contextIndex` describe the field occurrence that the
  * enclosing spec (the one this subspec is attached to) is currently on. When
  * `spec` has no explicit field-occurrence index and its tag matches
  * `contextField`'s tag (including wildcards), the lookup is scoped to that
@@ -477,7 +480,7 @@ function resolveSpecValues(
   spec: FieldSpecAst,
   record: MarcRecord,
   contextField: ControlField | DataField | undefined,
-  contextOccurrence: number
+  contextIndex: number
 ): string[] {
   if (spec.tag === 'LDR') {
     return [sliceByRange(record.leader, spec.charRange)];
@@ -496,7 +499,7 @@ function resolveSpecValues(
     spec.fieldIndex !== undefined
       ? selectByRange(allMatchingFields, spec.fieldIndex)
       : isImplicitlyScoped
-        ? allMatchingFields.filter(({ index }) => index === contextOccurrence)
+        ? allMatchingFields.filter(({ index }) => index === contextIndex)
         : allMatchingFields;
 
   const values: string[] = [];
@@ -538,30 +541,25 @@ function resolveSubTerm(
   subTerm: SubTerm,
   record: MarcRecord,
   contextField: ControlField | DataField | undefined,
-  contextOccurrence: number
+  contextIndex: number
 ): string[] {
   if (subTerm.kind === 'string') return [subTerm.value];
-  return resolveSpecValues(subTerm.spec, record, contextField, contextOccurrence);
+  return resolveSpecValues(subTerm.spec, record, contextField, contextIndex);
 }
 
 function evaluateSubTermSet(
   subTermSet: SubTermSet,
   record: MarcRecord,
   contextField: ControlField | DataField | undefined,
-  contextOccurrence: number
+  contextIndex: number
 ): boolean {
-  const rightValues = resolveSubTerm(subTermSet.right, record, contextField, contextOccurrence);
+  const rightValues = resolveSubTerm(subTermSet.right, record, contextField, contextIndex);
 
   if (subTermSet.operator === '?') return rightValues.length > 0;
   if (subTermSet.operator === '!') return rightValues.length === 0;
 
   // Binary operators always have `left` present (guaranteed by the parser).
-  const leftValues = resolveSubTerm(
-    subTermSet.left as SubTerm,
-    record,
-    contextField,
-    contextOccurrence
-  );
+  const leftValues = resolveSubTerm(subTermSet.left as SubTerm, record, contextField, contextIndex);
 
   // `=`/`~` use existential (ANY-left x ANY-right) matching. `!=`/`!~` are the
   // De Morgan negation of `=`/`~` ("no pair matches"), not "some pair fails to
@@ -584,10 +582,10 @@ function evaluateSubSpec(
   subSpec: SubSpec,
   record: MarcRecord,
   contextField: ControlField | DataField | undefined,
-  contextOccurrence: number
+  contextIndex: number
 ): boolean {
   return subSpec.subTermSets.some((subTermSet) =>
-    evaluateSubTermSet(subTermSet, record, contextField, contextOccurrence)
+    evaluateSubTermSet(subTermSet, record, contextField, contextIndex)
   );
 }
 
@@ -595,11 +593,9 @@ function evaluateSubSpecs(
   subSpecs: readonly SubSpec[],
   record: MarcRecord,
   contextField: ControlField | DataField | undefined,
-  contextOccurrence: number
+  contextIndex: number
 ): boolean {
-  return subSpecs.every((subSpec) =>
-    evaluateSubSpec(subSpec, record, contextField, contextOccurrence)
-  );
+  return subSpecs.every((subSpec) => evaluateSubSpec(subSpec, record, contextField, contextIndex));
 }
 
 /**
@@ -633,10 +629,11 @@ export function getBySpec(record: MarcRecord, spec: string): MarcSpecMatch[] {
 
   const matches: MarcSpecMatch[] = [];
 
-  for (const { field, index: occurrence } of selectedFields) {
-    if (ast.subSpecs !== undefined && !evaluateSubSpecs(ast.subSpecs, record, field, occurrence)) {
+  for (const { field, index } of selectedFields) {
+    if (ast.subSpecs !== undefined && !evaluateSubSpecs(ast.subSpecs, record, field, index)) {
       continue;
     }
+    const occurrence = record.fields.slice(0, index).filter((f) => f.tag === field.tag).length;
 
     if (ast.indicator !== undefined) {
       if (!isDataField(field)) continue;

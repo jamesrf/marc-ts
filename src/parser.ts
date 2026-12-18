@@ -13,15 +13,19 @@ import type {
   ParseBatchResult,
   MarcWarning,
   MarcWarningType,
-} from './types';
-import { marc8ToUnicode } from './marc8';
+} from './types.js';
+import { marc8ToUnicode } from './marc8.js';
 
 // ISO2709 separator characters
 const SUBFIELD_DELIMITER = 0x1f; // ASCII 31 (IS1 - Unit Separator)
 const FIELD_TERMINATOR = 0x1e; // ASCII 30 (IS2 - Information Separator)
+const RECORD_TERMINATOR = 0x1d; // ASCII 29 (IS3 - Group Separator)
+const DOS_END_OF_FILE = 0x1a; // Ctrl-Z, left at the end of files by old DOS programs
 
 // Leader constants
 const LEADER_LENGTH = 24;
+const RECORD_LENGTH_SIZE = 5;
+const INDICATOR_COUNT = 2;
 const DIRECTORY_ENTRY_LENGTH = 12;
 const TAG_LENGTH = 3;
 const FIELD_LENGTH_SIZE = 4;
@@ -120,19 +124,16 @@ function parseMarcRecord(buffer: Uint8Array, options: ParseOptions = {}): ParseR
     warnings.push(warning);
     // Continue with actual buffer length
   } else if (recordLength < buffer.length) {
-    // Buffer contains trailing bytes beyond the record. Typically a sign that
-    // the caller passed a concatenated stream — they should split on
-    // RECORD_TERMINATOR first. Slice down so subsequent indexing doesn't read
-    // into the next record's data.
+    // The leader is wrong: the record really ends at its terminator, which is
+    // where the buffer ends. Cutting it at the declared length would drop fields.
     const warning = createWarning(
       'truncated_record',
       `Buffer is longer than the record length declared in the leader: ` +
         `leader says ${recordLength}, buffer is ${buffer.length} bytes. ` +
-        `Trailing bytes ignored (likely a concatenated stream — split on 0x1D first).`
+        `The whole record was read.`
     );
     if (strict) throw new Error(warning.message);
     warnings.push(warning);
-    buffer = buffer.slice(0, recordLength);
   }
 
   // Extract base address from Leader positions 12-16
@@ -178,10 +179,11 @@ function parseMarcRecord(buffer: Uint8Array, options: ParseOptions = {}): ParseR
     warnings.push(warning);
   }
 
-  // Text lost while decoding is collected apart from `warnings`: it never throws
-  // in strict mode (the record's structure is intact), and it must not count
-  // towards the maxWarnings limit that stops parsing, or fields would be dropped.
-  const losses: MarcWarning[] = [];
+  // Problems that leave the record's structure intact, such as text that can't be
+  // decoded, are collected apart from `warnings`: they never throw in strict mode,
+  // and they must not count towards the maxWarnings limit that stops parsing, or
+  // fields would be dropped.
+  const notices: MarcWarning[] = [];
 
   // Parse fields using directory entries
   const fields = parseFields(
@@ -190,26 +192,72 @@ function parseMarcRecord(buffer: Uint8Array, options: ParseOptions = {}): ParseR
     baseAddress,
     isMarc8 ? decodeMarc8 : decodeUtf8,
     warnings,
-    losses,
+    notices,
     strict,
     maxWarnings
   );
 
   return {
     record: { leader, fields },
-    warnings: [...warnings, ...losses.slice(0, Math.max(0, maxWarnings - warnings.length))],
+    warnings: [...warnings, ...notices.slice(0, Math.max(0, maxWarnings - warnings.length))],
   };
 }
 
-// The RECORD_TERMINATOR byte that separates concatenated ISO2709 records.
-const RECORD_TERMINATOR = 0x1d;
+/** True for the bytes some exports put between records: line breaks, padding, and DOS EOF. */
+function isBetweenRecords(byte: number): boolean {
+  return (
+    byte === 0x0a ||
+    byte === 0x0d ||
+    byte === 0x20 ||
+    byte === 0x09 ||
+    byte === 0x00 ||
+    byte === DOS_END_OF_FILE
+  );
+}
+
+/**
+ * Skip the bytes between records, starting at `start`. Returns where the next
+ * record begins, or `end` if nothing is left.
+ */
+function skipBetweenRecords(buffer: Uint8Array, start: number, end: number): number {
+  let next = start;
+  while (next < end && isBetweenRecords(buffer[next]!)) next++;
+  if (next === start || next === end) return next;
+
+  // A leader normally starts with its five-digit length. If it doesn't, the
+  // spaces just before this point may be a length that was left blank, so they
+  // belong to the record.
+  for (let i = next; i < next + RECORD_LENGTH_SIZE; i++) {
+    const byte = buffer[i];
+    if (byte === undefined || byte < 0x30 || byte > 0x39) {
+      while (next > start && buffer[next - 1] === 0x20) next--;
+      break;
+    }
+  }
+  return next;
+}
+
+/** Split a stream at each record terminator, leaving out the bytes between records. */
+function* splitRecords(buffer: Uint8Array): Generator<Uint8Array> {
+  const hasByteOrderMark = buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf;
+  let position = hasByteOrderMark ? 3 : 0;
+
+  while (position < buffer.length) {
+    const terminator = buffer.indexOf(RECORD_TERMINATOR, position);
+    // The last record may have no terminator.
+    const end = terminator === -1 ? buffer.length : terminator + 1;
+    const start = skipBetweenRecords(buffer, position, end);
+    if (start < end) yield buffer.slice(start, end);
+    position = end;
+  }
+}
 
 /**
  * Parse a concatenated ISO2709 binary stream into an array of MARC records.
  *
- * Records in the stream are separated by 0x1D (RECORD_TERMINATOR). Each slice
- * is parsed with {@link parseMarcRecord}; slices that produce a null record
- * (e.g. due to encoding errors in lenient mode) are silently skipped.
+ * Each record ends with 0x1D (RECORD_TERMINATOR). Line breaks, spaces and other
+ * padding between records are skipped. Records that can't be parsed are left
+ * out; use {@link parseMarcBinaryWithWarnings} to see them.
  *
  * @param buffer - Binary data containing one or more concatenated MARC records
  * @param options - Parsing options forwarded to the per-record parser
@@ -217,22 +265,9 @@ const RECORD_TERMINATOR = 0x1d;
  */
 export function parseMarcBinary(buffer: Uint8Array, options?: ParseOptions): MarcRecord[] {
   const records: MarcRecord[] = [];
-  let start = 0;
-  for (let i = 0; i < buffer.length; i++) {
-    if (buffer[i] === RECORD_TERMINATOR) {
-      const slice = buffer.slice(start, i + 1);
-      if (slice.length > 0) {
-        const result = parseMarcRecord(slice, options);
-        if (result.record) records.push(result.record);
-      }
-      start = i + 1;
-    }
-  }
-  // Handle a final record with no trailing terminator
-  if (start < buffer.length) {
-    const slice = buffer.slice(start);
-    const result = parseMarcRecord(slice, options);
-    if (result.record) records.push(result.record);
+  for (const bytes of splitRecords(buffer)) {
+    const { record } = parseMarcRecord(bytes, options);
+    if (record) records.push(record);
   }
   return records;
 }
@@ -250,23 +285,9 @@ export function parseMarcBinaryWithWarnings(
   options?: ParseOptions
 ): ParseBatchResult {
   const results: ParseResult[] = [];
-  let start = 0;
-
-  for (let i = 0; i < buffer.length; i++) {
-    if (buffer[i] === RECORD_TERMINATOR) {
-      const slice = buffer.slice(start, i + 1);
-      if (slice.length > 0) {
-        results.push(parseMarcRecord(slice, options));
-      }
-      start = i + 1;
-    }
+  for (const bytes of splitRecords(buffer)) {
+    results.push(parseMarcRecord(bytes, options));
   }
-
-  if (start < buffer.length) {
-    const slice = buffer.slice(start);
-    results.push(parseMarcRecord(slice, options));
-  }
-
   return { results };
 }
 
@@ -381,7 +402,7 @@ function parseFields(
   baseAddress: number,
   decodeBytes: TextDecode,
   warnings: MarcWarning[],
-  losses: MarcWarning[],
+  notices: MarcWarning[],
   strict: boolean,
   maxWarnings: number
 ): (ControlField | DataField)[] {
@@ -443,7 +464,7 @@ function parseFields(
       try {
         const { text, lossy } = decodeBytes(fieldBytes);
         fields.push({ tag: entry.tag, data: text });
-        if (lossy) losses.push(lossWarning(entry.tag, start, decodeBytes));
+        if (lossy) notices.push(lossWarning(entry.tag, start, decodeBytes));
       } catch (error) {
         const warning = createWarning(
           'encoding_error',
@@ -463,7 +484,8 @@ function parseFields(
     }
 
     // Data field (01X-9XX): indicators + subfields
-    if (fieldBytes.length < 2) {
+    const firstDelimiter = fieldBytes.indexOf(SUBFIELD_DELIMITER);
+    if (firstDelimiter === -1 && fieldBytes.length < INDICATOR_COUNT) {
       const warning = createWarning(
         'invalid_field',
         `Data field ${entry.tag} too short for indicators: ${fieldBytes.length} bytes`,
@@ -476,12 +498,19 @@ function parseFields(
     }
 
     try {
-      const indicator1 = String.fromCharCode(fieldBytes[0] ?? 0);
-      const indicator2 = String.fromCharCode(fieldBytes[1] ?? 0);
-      const subfieldBytes = fieldBytes.slice(2); // Skip 2 indicator bytes
+      const { indicator1, indicator2, warning } = parseIndicators(
+        fieldBytes,
+        firstDelimiter,
+        start,
+        entry.tag
+      );
+      if (warning) {
+        if (strict) throw new Error(warning.message);
+        warnings.push(warning);
+      }
 
-      const { subfields, lossyCodes } = parseSubfields(
-        subfieldBytes,
+      const { subfields, lossyCodes, hasEmpty } = parseSubfields(
+        firstDelimiter === -1 ? new Uint8Array() : fieldBytes.slice(firstDelimiter),
         decodeBytes,
         entry.tag,
         warnings,
@@ -489,7 +518,17 @@ function parseFields(
         maxWarnings
       );
       if (lossyCodes.length > 0) {
-        losses.push(lossWarning(entry.tag, start, decodeBytes, lossyCodes));
+        notices.push(lossWarning(entry.tag, start, decodeBytes, lossyCodes));
+      }
+      if (hasEmpty) {
+        notices.push(
+          createWarning(
+            'invalid_field',
+            `Field ${entry.tag} has a subfield delimiter with no subfield after it; it was skipped.`,
+            start,
+            entry.tag
+          )
+        );
       }
 
       fields.push({
@@ -532,8 +571,51 @@ function lossWarning(
 }
 
 /**
- * Parse subfields from a data field. `lossyCodes` lists the codes of subfields
- * whose text could not all be decoded.
+ * Read the two indicators in front of the first subfield delimiter. If there are
+ * more or fewer, the field's text is still good, so only the indicators are
+ * replaced: a single one is kept as the first indicator, and the rest are blank.
+ */
+function parseIndicators(
+  fieldBytes: Uint8Array,
+  firstDelimiter: number,
+  position: number,
+  tag: string
+): { indicator1: string; indicator2: string; warning?: MarcWarning } {
+  const indicator1 = String.fromCharCode(fieldBytes[0] ?? 0);
+  const indicator2 = String.fromCharCode(fieldBytes[1] ?? 0);
+
+  if (firstDelimiter === INDICATOR_COUNT) return { indicator1, indicator2 };
+
+  if (firstDelimiter === -1) {
+    // Nothing but indicators is an empty field. Anything more has no place to go.
+    const rest = fieldBytes.slice(INDICATOR_COUNT);
+    if (rest.length === 0) return { indicator1, indicator2 };
+    const warning = createWarning(
+      'invalid_field',
+      `Expected subfield delimiter in field ${tag}, which has none; its text was dropped. ` +
+        `Raw bytes (hex): ${bytesPreview(rest)}.`,
+      position,
+      tag
+    );
+    return { indicator1, indicator2, warning };
+  }
+
+  const found = fieldBytes.slice(0, firstDelimiter);
+  const warning = createWarning(
+    'invalid_field',
+    `Field ${tag} has ${found.length} indicator(s), expected ${INDICATOR_COUNT}; ` +
+      `the missing or unclear ones were set to blank. ` +
+      `Found (hex): ${found.length > 0 ? bytesPreview(found) : 'none'}.`,
+    position,
+    tag
+  );
+  return { indicator1: found.length === 1 ? indicator1 : ' ', indicator2: ' ', warning };
+}
+
+/**
+ * Parse the subfields of a data field, from its first delimiter on. `lossyCodes`
+ * lists the codes of subfields whose text could not all be decoded, and `hasEmpty`
+ * tells whether a delimiter with nothing after it was skipped.
  */
 function parseSubfields(
   subfieldBytes: Uint8Array,
@@ -542,9 +624,10 @@ function parseSubfields(
   warnings: MarcWarning[],
   strict: boolean,
   maxWarnings: number
-): { subfields: Subfield[]; lossyCodes: string[] } {
+): { subfields: Subfield[]; lossyCodes: string[]; hasEmpty: boolean } {
   const subfields: Subfield[] = [];
   const lossyCodes: string[] = [];
+  let hasEmpty = false;
   let i = 0;
 
   while (i < subfieldBytes.length) {
@@ -561,22 +644,12 @@ function parseSubfields(
       break;
     }
 
-    // Expect SUBFIELD_DELIMITER
-    if (subfieldBytes[i] !== SUBFIELD_DELIMITER) {
-      const warning = createWarning(
-        'invalid_field',
-        `Expected subfield delimiter in field ${tag} at position ${i}`,
-        undefined,
-        tag
-      );
-      if (strict) throw new Error(warning.message);
-      warnings.push(warning);
-      break;
-    }
-
     i++; // Skip delimiter
 
-    if (i >= subfieldBytes.length) break;
+    if (i >= subfieldBytes.length || subfieldBytes[i] === SUBFIELD_DELIMITER) {
+      hasEmpty = true;
+      continue;
+    }
 
     // Next byte is subfield code
     const code = String.fromCharCode(subfieldBytes[i] ?? 0);
@@ -609,7 +682,7 @@ function parseSubfields(
     }
   }
 
-  return { subfields, lossyCodes };
+  return { subfields, lossyCodes, hasEmpty };
 }
 
 /**

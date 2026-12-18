@@ -17,18 +17,18 @@ export type {
   SerializeBatchResult,
   MarcWarning,
   MarcWarningType,
-} from './types';
+} from './types.js';
 
-export { isControlField, isDataField } from './types';
+export { isControlField, isDataField } from './types.js';
 
 // Parsing and serialization
-export { parseMarcBinary, parseMarcBinaryWithWarnings } from './parser';
-export { serializeMarcBinary, serializeMarcBinaryWithWarnings } from './serializer';
-export type { SerializeOptions } from './serializer';
+export { parseMarcBinary, parseMarcBinaryWithWarnings } from './parser.js';
+export { serializeMarcBinary, serializeMarcBinaryWithWarnings } from './serializer.js';
+export type { SerializeOptions } from './serializer.js';
 
 // MARC8 codec (useful for raw byte-level interop)
-export { marc8ToUnicode, unicodeToMarc8, unicodeToMarc8WithStats } from './marc8';
-export type { Marc8EncodeResult } from './marc8';
+export { marc8ToUnicode, unicodeToMarc8, unicodeToMarc8WithStats } from './marc8.js';
+export type { Marc8EncodeResult } from './marc8.js';
 
 // Convenience accessors
 export {
@@ -43,17 +43,17 @@ export {
   lccn,
   subjects,
   seriesStatement,
-} from './convenience';
+} from './convenience.js';
 
 // Field access utilities
-export { getField, getFields, getSubfield, getSubfields, getAllSubfields } from './field-utils';
+export { getField, getFields, getSubfield, getSubfields, getAllSubfields } from './field-utils.js';
 
 // Wildcard querying
-export { getFieldsByPattern, getFirstFieldByPattern } from './query';
+export { getFieldsByPattern, getFirstFieldByPattern } from './query.js';
 
 // MARCspec querying
-export { getBySpec, getValuesBySpec, parseMarcSpec, MarcSpecParseError } from './marcspec';
-export type { MarcSpecAst, MarcSpecMatch } from './marcspec';
+export { getBySpec, getValuesBySpec, parseMarcSpec, MarcSpecParseError } from './marcspec.js';
+export type { MarcSpecAst, MarcSpecMatch } from './marcspec.js';
 
 // Field operations (immutable)
 export {
@@ -66,10 +66,10 @@ export {
   addSubfield,
   removeSubfield,
   replaceSubfield,
-} from './field-ops';
+} from './field-ops.js';
 
 // Clone and equality
-export { cloneRecord, recordsEqual, fieldsEqual } from './clone';
+export { cloneRecord, recordsEqual, fieldsEqual } from './clone.js';
 
 // Warnings
-export { createWarning } from './warnings';
+export { createWarning } from './warnings.js';

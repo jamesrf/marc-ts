@@ -77,11 +77,11 @@ describe('serializeMarcBinary', () => {
   it('throws when serialized record length exceeds the MARC leader limit', () => {
     const record: MarcRecord = {
       leader: '00000nam  2200000   4500',
-      fields: [{ tag: '001', data: 'x'.repeat(100_000) }],
+      fields: Array.from({ length: 11 }, () => ({ tag: '009', data: 'x'.repeat(9_500) })),
     };
 
     expect(() => serializeMarcBinary([record])).toThrow(
-      'Record length 100041 exceeds maximum (99999)'
+      'Record length 104669 exceeds maximum (99999)'
     );
   });
 
@@ -128,6 +128,58 @@ describe('serializeMarcBinary', () => {
         fields: [{ tag: '24', data: 'x' } as unknown as MarcRecord['fields'][number]],
       };
       expect(() => serializeMarcBinary([record])).toThrow(/tag must be exactly 3 characters/);
+    });
+
+    describe('fields that would corrupt the record', () => {
+      const leader = '00000nam a2200000 a 4500';
+      const note = (value: string) => ({
+        tag: '520',
+        indicator1: ' ',
+        indicator2: ' ',
+        subfields: [{ code: 'a', value }],
+      });
+
+      it('throws on a field longer than 9999 bytes, counting bytes and not characters', () => {
+        // 2 indicators + delimiter + code + terminator = 5 bytes besides the value
+        const longest = { leader, fields: [note('x'.repeat(9994))] };
+        expect(parseMarcBinary(serializeMarcBinary([longest]), { strict: true })).toHaveLength(1);
+
+        expect(() => serializeMarcBinary([{ leader, fields: [note('x'.repeat(9995))] }])).toThrow(
+          /Field 520 .*9999/
+        );
+        expect(() => serializeMarcBinary([{ leader, fields: [note('é'.repeat(5000))] }])).toThrow(
+          /Field 520 .*9999/
+        );
+      });
+
+      it.each([
+        ['a record terminator in a subfield', note('one\x1dtwo'), /Field 520 .*0x1D/],
+        ['a subfield delimiter in a subfield', note('one\x1ftwo'), /Field 520 .*0x1F/],
+        ['a record terminator in a control field', { tag: '001', data: 'a\x1db' }, /001 .*0x1D/],
+        ['a non-ASCII tag', { tag: 'é50', data: 'x' }, /tag/],
+        ['a separator in a tag', { tag: '0\x1e1', data: 'x' }, /tag/],
+      ])('throws on %s', (_name, field, message) => {
+        expect(() => serializeMarcBinary([{ leader, fields: [field] }])).toThrow(message);
+      });
+
+      it('throws on a non-ASCII leader', () => {
+        const record = { leader: '00000nam a2200000 é 4500', fields: [] };
+        expect(() => serializeMarcBinary([record])).toThrow(/leader/i);
+      });
+
+      it('still writes separators that read back correctly', () => {
+        const record = {
+          leader,
+          fields: [{ tag: '001', data: 'a\x1fb\x1ec' }, note('one\x1etwo')],
+        };
+        expect(parseMarcBinary(serializeMarcBinary([record]))[0]!.fields).toEqual(record.fields);
+      });
+    });
+
+    it('writes the fixed leader positions 10-11 and 20-23', () => {
+      const record = { leader: '00000nam a  00000 a     ', fields: [{ tag: '001', data: 'x' }] };
+      const written = new TextDecoder().decode(serializeMarcBinary([record])).slice(0, 24);
+      expect(written).toBe('00040nam a2200037 a 4500');
     });
 
     it('throws when indicator1 is a non-ASCII BMP character (zero-width space)', () => {

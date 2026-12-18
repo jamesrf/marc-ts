@@ -2,9 +2,9 @@
  * Convenience accessor functions for common bibliographic data.
  */
 
-import type { MarcRecord } from './types';
-import { isDataField } from './types';
-import { getField, getSubfield } from './field-utils';
+import type { MarcRecord } from './types.js';
+import { isDataField } from './types.js';
+import { getField, getSubfield } from './field-utils.js';
 
 /**
  * Extract the title from a MARC record (245 $a$b).
