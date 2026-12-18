@@ -25,6 +25,8 @@ const DOS_END_OF_FILE = 0x1a; // Ctrl-Z, left at the end of files by old DOS pro
 // Leader constants
 const LEADER_LENGTH = 24;
 const RECORD_LENGTH_SIZE = 5;
+const BASE_ADDRESS_POSITION = 12;
+const BASE_ADDRESS_SIZE = 5;
 const INDICATOR_COUNT = 2;
 const DIRECTORY_ENTRY_LENGTH = 12;
 const TAG_LENGTH = 3;
@@ -215,6 +217,23 @@ function isBetweenRecords(byte: number): boolean {
   );
 }
 
+/** The number held by `count` digits at `start`, or undefined if they aren't all digits. */
+function readDigits(buffer: Uint8Array, start: number, count: number): number | undefined {
+  let value = 0;
+  for (let i = start; i < start + count; i++) {
+    const digit = (buffer[i] ?? 0) - 0x30;
+    if (digit < 0 || digit > 9) return undefined;
+    value = value * 10 + digit;
+  }
+  return value;
+}
+
+/** True if a leader starts here: its base address points just past the end of a directory. */
+function isLeaderAt(buffer: Uint8Array, start: number): boolean {
+  const baseAddress = readDigits(buffer, start + BASE_ADDRESS_POSITION, BASE_ADDRESS_SIZE);
+  return baseAddress !== undefined && buffer[start + baseAddress - 1] === FIELD_TERMINATOR;
+}
+
 /**
  * Skip the bytes between records, starting at `start`. Returns where the next
  * record begins, or `end` if nothing is left.
@@ -224,14 +243,12 @@ function skipBetweenRecords(buffer: Uint8Array, start: number, end: number): num
   while (next < end && isBetweenRecords(buffer[next]!)) next++;
   if (next === start || next === end) return next;
 
-  // A leader normally starts with its five-digit length. If it doesn't, the
-  // spaces just before this point may be a length that was left blank, so they
-  // belong to the record.
-  for (let i = next; i < next + RECORD_LENGTH_SIZE; i++) {
-    const byte = buffer[i];
-    if (byte === undefined || byte < 0x30 || byte > 0x39) {
-      while (next > start && buffer[next - 1] === 0x20) next--;
-      break;
+  // A leader normally starts with its five-digit length. If that was left blank or
+  // is damaged, its first bytes can look like padding, so go back to where the
+  // leader really starts. No more than the bytes before its position 10 can be blank.
+  if (readDigits(buffer, next, RECORD_LENGTH_SIZE) === undefined) {
+    for (let i = next; i >= Math.max(start, next - 10); i--) {
+      if (isLeaderAt(buffer, i)) return i;
     }
   }
   return next;

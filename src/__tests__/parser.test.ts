@@ -908,6 +908,25 @@ describe('bytes between records', () => {
     expect(records[1]!.fields).toEqual(records[0]!.fields);
   });
 
+  it.each([
+    ['NUL', '\x00'],
+    ['a line feed', '\n'],
+    ['a carriage return', '\r'],
+    ['a tab', '\t'],
+    ['0x1A', '\x1a'],
+    ['a space', ' '],
+  ])('keeps a leader whose length was overwritten with %s', (_name, byte) => {
+    const good = rawRecord(TITLE);
+    const expected = parseMarcBinary(latin1(good))[0]!.fields;
+
+    for (const count of [1, 2, 5]) {
+      const damaged = byte.repeat(count) + good.slice(count);
+      const records = parseMarcBinary(latin1(damaged + '\r\n' + damaged));
+      expect(records.map((r) => r.fields)).toEqual([expected, expected]);
+      expect(records[1]!.leader.slice(5, 10)).toBe('nam a');
+    }
+  });
+
   it('ignores a byte order mark at the start of the file', () => {
     const file = latin1('\xef\xbb\xbf' + rawRecord(TITLE));
     const records = parseMarcBinary(file, { strict: true });
